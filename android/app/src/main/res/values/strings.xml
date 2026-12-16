@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Syncy</string>
+    <string name="title_activity_main">Syncy</string>
+    <string name="package_name">app.syncy.music</string>
+    <string name="custom_url_scheme">app.syncy.music</string>
+</resources>
