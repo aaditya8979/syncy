@@ -1,0 +1,15 @@
+{
+  "appId": "app.syncy.music",
+  "appName": "Syncy",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": false
+    }
+  }
+}
+
