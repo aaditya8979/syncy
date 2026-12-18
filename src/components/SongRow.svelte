@@ -1,7 +1,7 @@
 <script>
   import { createEventDispatcher } from 'svelte';
-  import { playing, currentSong, addToQueue, playNow } from '$lib/stores/player.js';
-  import { liked, playlists, showToast, addSongToPlaylist, toggleLike, page, downloadTrack, downloads } from '$lib/stores/app.js';
+  import { playing, currentSong, addToQueue, playNow, playNext, startRadio } from '$lib/stores/player.js';
+  import { liked, playlists, showToast, addSongToPlaylist, toggleLike, page, downloadTrack, downloads, shareItem } from '$lib/stores/app.js';
 
   export let song;
   export let index    = null;
@@ -10,24 +10,34 @@
 
   const D = createEventDispatcher();
   let showPL = false;
+  let showMore = false;
   let pressTimer = null;
   let didLongPress = false;
   let pressing = false;
+  let startX = 0;
+  let startY = 0;
+  let swipeX = 0;
+  let swiping = false;
 
+  $: thumbSrc    = song?.coverUrl || song?.art || '';
   $: active      = $currentSong?.id != null && String($currentSong.id) === String(song.id);
   $: isPlay      = active && $playing;
   $: isLiked     = $liked.some(s => String(s.id) === String(song.id));
   $: isDownloaded = String(song.id) in $downloads || song.id in $downloads;
   const fmt      = s => s > 0 ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '';
 
-  // ── Advanced Gesture: Tap = Queue, Long Press = Play ───────────────────────
+  // ── Advanced Gesture: Tap = Queue, Long Press = Play, Swipe Right = Queue ─
   function handlePointerDown(e) {
     didLongPress = false;
     pressing = true;
+    swiping = false;
+    swipeX = 0;
+    startX = e.clientX ?? 0;
+    startY = e.clientY ?? 0;
     pressTimer = setTimeout(() => {
+      if (swiping) return;
       didLongPress = true;
       pressing = false;
-      // Long-press: play instantly with haptic feedback
       playNow(song);
       page.set('player');
       showToast(`Playing "${song.title}"`);
@@ -35,11 +45,37 @@
     }, 500);
   }
 
+  function handlePointerMove(e) {
+    if (!pressing) return;
+    const dx = (e.clientX ?? 0) - startX;
+    const dy = (e.clientY ?? 0) - startY;
+    if (!swiping && Math.abs(dy) > 12) {
+      clearTimeout(pressTimer);
+      pressing = false;
+      return;
+    }
+    if (dx > 16 && dx > Math.abs(dy) * 1.5) {
+      swiping = true;
+      clearTimeout(pressTimer);
+      swipeX = Math.min(64, dx - 12);
+    }
+  }
+
   function handlePointerUp(e) {
     clearTimeout(pressTimer);
     pressing = false;
+    if (swiping) {
+      const triggered = swipeX >= 40;
+      swipeX = 0;
+      swiping = false;
+      if (triggered) {
+        addToQueue(song);
+        showToast(`Queued "${song.title}"`);
+        if (navigator.vibrate) navigator.vibrate(15);
+      }
+      return;
+    }
     if (didLongPress) { didLongPress = false; return; }
-    // Normal tap: add to queue (or play in queue context)
     if (context === 'queue') {
       D('play', song);
     } else {
@@ -51,6 +87,8 @@
   function handlePointerLeave() {
     clearTimeout(pressTimer);
     pressing = false;
+    swipeX = 0;
+    swiping = false;
   }
 
   async function handleAddToPL(pid) {
@@ -70,9 +108,12 @@
   }
 </script>
 
-<div class="song-row" class:active class:pressing class:pl-open={showPL} role="button" tabindex="0"
+<div class="song-row" class:active class:pressing class:pl-open={showPL || showMore} role="button" tabindex="0"
+  style={swipeX > 0 ? `transform: translateX(${swipeX}px); background: rgba(245, 158, 11, 0.08);` : ''}
   on:pointerdown={handlePointerDown}
+  on:pointermove={handlePointerMove}
   on:pointerup={handlePointerUp}
+  on:pointercancel={handlePointerLeave}
   on:pointerleave={handlePointerLeave}
   on:contextmenu|preventDefault
   on:keydown={e => e.key==='Enter' && D('play', song)}
@@ -96,8 +137,8 @@
   </div>
 
   <!-- Thumbnail -->
-  {#if song.coverUrl}
-    <img src={song.coverUrl} alt="" class="s-thumb" loading="lazy" />
+  {#if thumbSrc}
+    <img src={thumbSrc} alt="" class="s-thumb" loading="lazy" />
   {:else}
     <div class="s-thumb">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -125,6 +166,10 @@
   <!-- Actions -->
   {#if !compact}
     <div class="sr-acts" on:click|stopPropagation on:pointerdown|stopPropagation on:pointerup|stopPropagation role="none">
+      {#if showPL || showMore}
+        <div style="position:fixed;inset:0;z-index:85"
+          on:click={() => { showPL=false; showMore=false; }} role="presentation" tabindex="-1" on:keydown={e => e.key==='Escape' && (showPL=false, showMore=false)}></div>
+      {/if}
       <button class="ibtn" class:liked={isLiked} title={isLiked?'Unlike':'Like'}
         on:click={() => { toggleLike(song); showToast(isLiked ? 'Removed from liked' : 'Added to liked'); }}>
         <svg width="14" height="14" viewBox="0 0 24 24"
@@ -184,36 +229,62 @@
             <line x1="1" y1="1" x2="11" y2="11"/><line x1="11" y1="1" x2="1" y2="11"/>
           </svg>
         </button>
+      {:else}
+        <div style="position:relative">
+          <button class="ibtn" title="Track options" on:click={() => { showMore = !showMore; showPL = false; }}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
+              <circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>
+            </svg>
+          </button>
+          {#if showMore}
+            <div class="pl-dropdown">
+              <button class="pl-opt" on:click={() => { showMore = false; playNow(song); page.set('player'); }}>
+                <span class="pl-opt-name">▶ Play Now</span>
+              </button>
+              <button class="pl-opt" on:click={() => { showMore = false; playNext(song); showToast(`"${song.title}" plays next`); }}>
+                <span class="pl-opt-name">⏭ Play Next</span>
+              </button>
+              <button class="pl-opt" on:click={() => { showMore = false; startRadio(song); }}>
+                <span class="pl-opt-name">✦ Start Song Radio</span>
+              </button>
+              <button class="pl-opt" on:click={() => { showMore = false; shareItem(song.id, 'track'); }}>
+                <span class="pl-opt-name">↗ Share Track</span>
+              </button>
+            </div>
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
 </div>
 
-{#if showPL}
-  <div style="position:fixed;inset:0;z-index:48"
-    on:click={() => showPL=false} role="button" tabindex="-1" on:keydown={() => {}}></div>
-{/if}
-
 <style>
   .song-row {
     user-select: none;
     -webkit-user-select: none;
-    touch-action: manipulation;
+    touch-action: pan-y;
     transition: transform .12s ease, background .12s;
   }
   .song-row:active, .song-row.pressing {
     transform: scale(0.97);
     background: rgba(255,255,255,.03);
   }
-  .song-row.pl-open { z-index: 60; background: rgba(255,255,255,.02); }
+  .song-row.pl-open {
+    position: relative;
+    z-index: 80;
+    content-visibility: visible !important;
+    contain: none !important;
+    transform: none !important;
+    background: rgba(255,255,255,.02);
+  }
   .sr-idx  { width:22px;flex-shrink:0;display:flex;align-items:center;justify-content:center; }
   .sr-num  { font-family:var(--fm);font-size:11px;color:var(--t3); }
-  .sr-acts { display:flex;align-items:center;flex-shrink:0; }
+  .sr-acts { display:flex;align-items:center;flex-shrink:0;position:relative; }
   .pl-dropdown {
     position:absolute;right:0;top:calc(100% + 4px);background:var(--bg3);
     border:1px solid var(--br2);border-radius:var(--r-m);padding:4px;
-    z-index:50;min-width:160px;max-height:220px;overflow-y:auto;
-    box-shadow:0 10px 32px rgba(0,0,0,.6);
+    z-index:95;min-width:168px;max-height:240px;overflow-y:auto;
+    box-shadow:0 12px 36px rgba(0,0,0,.72);
   }
   .pl-empty { padding:10px 14px;font-size:12px;color:var(--t3); }
   .pl-opt {
