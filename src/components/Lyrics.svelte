@@ -1,8 +1,10 @@
 <script>
   import { tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
-  import { pos, currentSong, getAudio } from '$lib/stores/player.js';
+  import { pos, currentSong, seekTo } from '$lib/stores/player.js';
   import { getLyrics } from '$lib/services/musicApi.js';
+  import { showToast } from '$lib/stores/app.js';
+  import { extractCoverColor, DEFAULT_THEME } from '$lib/utils/colorExtract.js';
 
   export let songId = '';
   export let onClose = () => {};
@@ -16,6 +18,11 @@
   let scrollContainer = null;
   let userScrolling = false;
   let scrollTimeout = null;
+  let selectMode = false;
+  let selectedIndices = [];
+  let sharingCard = false;
+
+  $: artUrl = $currentSong?.coverUrl || $currentSong?.art || '';
 
   $: if (songId && $currentSong && songId !== lastLoadedId) {
     lastLoadedId = songId;
@@ -24,6 +31,7 @@
 
   async function load(id, title, artist) {
     loading = true; activeIdx = -1; lyrics = { lines: [], synced: false }; lineEls = [];
+    selectMode = false; selectedIndices = [];
     try { lyrics = await getLyrics(id, title, artist); }
     catch {}
     finally { loading = false; }
@@ -61,11 +69,154 @@
     return result;
   }
 
-  // ── Click-to-seek on synced lines ───────────────────────────────────────────
-  function seekToLine(i) {
+  // ── Click-to-seek on synced lines (or toggle selection in Card mode) ───────
+  function handleLineClick(i) {
+    if (selectMode) {
+      const txt = (lyrics.lines[i]?.text || '').trim();
+      if (!txt) return;
+      if (selectedIndices.includes(i)) {
+        selectedIndices = selectedIndices.filter(idx => idx !== i);
+      } else {
+        if (selectedIndices.length >= 4) {
+          showToast('Pick up to 4 lyric lines');
+          return;
+        }
+        selectedIndices = [...selectedIndices, i].sort((a, b) => a - b);
+      }
+      return;
+    }
     if (!lyrics.synced || !lyrics.lines[i]) return;
-    const audio = getAudio();
-    if (audio) audio.currentTime = lyrics.lines[i].time;
+    seekTo(lyrics.lines[i].time);
+  }
+
+  function wrapLines(ctx, text, maxW) {
+    const words = text.split(/\s+/);
+    const out = [];
+    let cur = '';
+    for (const w of words) {
+      const next = cur ? `${cur} ${w}` : w;
+      if (ctx.measureText(next).width > maxW && cur) {
+        out.push(cur);
+        cur = w;
+      } else {
+        cur = next;
+      }
+    }
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  async function exportLyricCard() {
+    if (sharingCard || selectedIndices.length === 0) return;
+    sharingCard = true;
+    try {
+      const theme = artUrl ? await extractCoverColor(artUrl) : DEFAULT_THEME;
+      const canvas = document.createElement('canvas');
+      canvas.width = 900;
+      canvas.height = 1180;
+      const ctx = canvas.getContext('2d');
+
+      // Deep Obsidian backdrop tinted with artwork palette
+      ctx.fillStyle = '#06060e';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      const grad = ctx.createLinearGradient(0, 0, 900, 1180);
+      grad.addColorStop(0, `rgba(${theme.rgb}, 0.52)`);
+      grad.addColorStop(0.55, 'rgba(14, 14, 28, 0.92)');
+      grad.addColorStop(1, 'rgba(220, 38, 38, 0.32)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Card frame
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.roundRect(44, 44, 812, 1092, 34);
+      ctx.stroke();
+
+      // Cover art + header metadata
+      if (artUrl) {
+        await new Promise((res) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => {
+            try {
+              ctx.save();
+              ctx.beginPath();
+              ctx.roundRect(84, 88, 128, 128, 22);
+              ctx.clip();
+              ctx.drawImage(img, 84, 88, 128, 128);
+              ctx.restore();
+            } catch {}
+            res();
+          };
+          img.onerror = res;
+          img.src = artUrl;
+        });
+      }
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = '700 34px system-ui, -apple-system, sans-serif';
+      const textX = artUrl ? 236 : 84;
+      const titleLines = wrapLines(ctx, $currentSong?.title || 'Syncy Track', 590).slice(0, 2);
+      titleLines.forEach((ln, idx) => ctx.fillText(ln, textX, 134 + idx * 42));
+
+      ctx.fillStyle = 'rgba(248,250,252,0.7)';
+      ctx.font = '500 24px system-ui, -apple-system, sans-serif';
+      ctx.fillText(($currentSong?.artist || '').slice(0, 44), textX, 134 + titleLines.length * 42 + 6);
+
+      // Quote mark
+      ctx.fillStyle = theme.hex || '#f59e0b';
+      ctx.font = '800 92px Georgia, serif';
+      ctx.fillText('“', 84, 345);
+
+      // Lyric lines
+      let y = 395;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 44px system-ui, -apple-system, sans-serif';
+      for (const idx of selectedIndices) {
+        const lineText = (lyrics.lines[idx]?.text || '').trim();
+        const wrapped = wrapLines(ctx, lineText, 730);
+        for (const wline of wrapped) {
+          if (y > 990) break;
+          ctx.fillText(wline, 84, y);
+          y += 58;
+        }
+        y += 14;
+      }
+
+      // Footer branding
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.font = '600 20px monospace';
+      ctx.fillText('SYNCY · OBSIDIAN AUDIO', 84, 1085);
+
+      const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+      if (!blob) throw new Error('Canvas export failed');
+
+      const file = new File([blob], `syncy-lyrics-${songId || 'card'}.png`, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: $currentSong?.title || 'Syncy Lyrics',
+        });
+      } else {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = file.name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        showToast('Lyric card saved as PNG');
+      }
+      selectMode = false;
+      selectedIndices = [];
+    } catch (e) {
+      showToast('Could not export lyric card');
+    } finally {
+      sharingCard = false;
+    }
   }
 
   // ── Detect user scroll to pause auto-scroll ─────────────────────────────────
@@ -105,8 +256,8 @@
 {#if expanded}
   <div class="ly-full" in:fly={{ y: 40, duration: 280 }} out:fade={{ duration: 150 }}>
     <!-- Blurred background from album art -->
-    {#if $currentSong?.coverUrl}
-      <div class="ly-bg" style="background-image:url({$currentSong.coverUrl})"></div>
+    {#if artUrl}
+      <div class="ly-bg" style="background-image:url({artUrl})"></div>
     {/if}
 
     <!-- Header -->
@@ -118,6 +269,28 @@
         <span class="ly-sync-pill">UNSYNCED</span>
       {/if}
       <div style="flex:1"></div>
+      {#if lyrics.lines.length > 0}
+        {#if selectMode && selectedIndices.length > 0}
+          <button
+            class="ly-sync-pill synced"
+            style="cursor:pointer;border:none;font-size:11px;padding:5px 11px;margin-right:6px"
+            disabled={sharingCard}
+            on:click={exportLyricCard}
+          >
+            {sharingCard ? 'Rendering…' : `Share Card (${selectedIndices.length})`}
+          </button>
+        {/if}
+        <button
+          class="ly-sync-pill"
+          style="cursor:pointer;border:1px solid rgba(255,255,255,.15);margin-right:6px;background:{selectMode ? 'rgba(245,158,11,.22)' : 'rgba(255,255,255,.06)'};color:{selectMode ? 'var(--a3)' : 'var(--t2)'}"
+          on:click={() => {
+            selectMode = !selectMode;
+            if (!selectMode) selectedIndices = [];
+          }}
+        >
+          {selectMode ? 'Cancel' : 'Share Quote'}
+        </button>
+      {/if}
       <button class="ly-close" on:click={() => { expanded = false; onClose(); }} aria-label="Close lyrics">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <polyline points="18 15 12 9 6 15"/>
@@ -142,10 +315,11 @@
           <button
             bind:this={lineEls[i]}
             class="ly-line"
-            class:active={i === activeIdx}
-            class:past={lyrics.synced && i < activeIdx}
-            class:clickable={lyrics.synced}
-            on:click={() => seekToLine(i)}
+            class:active={!selectMode && i === activeIdx}
+            class:past={!selectMode && lyrics.synced && i < activeIdx}
+            class:selected={selectMode && selectedIndices.includes(i)}
+            class:clickable={selectMode || lyrics.synced}
+            on:click={() => handleLineClick(i)}
           >
             {line.text || '\u00A0'}
           </button>
@@ -264,5 +438,12 @@
     font-size: 1.45rem;
     transform: scale(1.02);
     text-shadow: 0 0 20px rgba(255,255,255,.15), 0 0 40px rgba(245,158,11,.12);
+  }
+  .ly-line.selected {
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.16);
+    padding: 8px 14px;
+    border-radius: 10px;
+    border-left: 3px solid var(--a4);
   }
 </style>
