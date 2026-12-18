@@ -1,6 +1,6 @@
 <script>
   import { onMount } from 'svelte';
-  import { playing } from '$lib/stores/player.js';
+  import { playing, audioEnergy } from '$lib/stores/player.js';
 
   export let intensity = 1;
   export let opacity   = 1;
@@ -8,7 +8,8 @@
   let canvas, ctx, raf, t = 0;
   let targetAmp = 0.6, currentAmp = 0.6;
 
-  $: targetAmp = $playing ? 1.4 * intensity : 0.6 * intensity;
+  // React to real Web Audio FFT bass energy when playing, falling back smoothly when paused/blocked
+  $: targetAmp = $playing ? (1.25 + $audioEnergy * 1.1) * intensity : 0.6 * intensity;
 
   const LAYERS = [
     { freq:0.009, speed:0.011, amp:0.19, phase:0,    op:0.032 },
@@ -31,8 +32,7 @@
     ro.observe(canvas);
 
     function draw() {
-      // Smooth amp transition
-      currentAmp += (targetAmp - currentAmp) * 0.035;
+      currentAmp += (targetAmp - currentAmp) * 0.06;
 
       const W = canvas.width, H = canvas.height;
       ctx.clearRect(0, 0, W, H);
