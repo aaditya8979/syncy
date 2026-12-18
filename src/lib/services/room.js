@@ -1,113 +1,178 @@
 /**
  * room.js — Enterprise-Grade Rooms Engine
- * 
+ *
  * Architecture:
- *   BROADCAST → High-frequency state sync (play/pause/seek/queue). Zero DB writes.
+ *   BROADCAST → High-frequency state sync (play/pause/seek/queue/poll). Zero DB writes.
  *   PRESENCE  → User list only. Lightweight heartbeat.
- *   POSTGRES  → Room metadata (create/delete). Infrequent writes.
- * 
- * Latency compensation: truePos = payload.pos + (Date.now() - payload.sentAt) / 1000
+ *   POSTGRES  → Room metadata & late-joiner state.
  */
-import { writable, get } from 'svelte/store';
+import { writable, derived, get } from 'svelte/store';
 import { sb } from '$lib/services/supabase.js';
 import { showToast } from '$lib/stores/app.js';
+import { getAudio as getGlobalAudio } from '$lib/stores/player.js';
 
-// ─── Reactive Stores ──────────────────────────────────────────────────────────
-export const roomState   = writable('idle');     // 'idle'|'playing'|'paused'|'ended'
+export const roomState = writable('idle'); // 'idle'|'playing'|'paused'|'ended'
+export const roomName = writable('Room');
 export const roomMembers = writable([]);
-export const roomQueue   = writable([]);
-export const roomSong    = writable(null);
+export const roomQueue = writable([]);
+export const roomSong = writable(null);
 export const roomPlaying = writable(false);
-export const roomPos     = writable(0);
-export const roomDur     = writable(0);
-export const roomPoll    = writable(null);
-export const isRoomHost  = writable(false);
-export const roomId      = writable(null);
+export const roomPos = writable(0);
+export const roomDur = writable(0);
+export const roomPoll = writable(null);
+export const isRoomHost = writable(false);
+export const coHostMode = writable(false);
+export const canControlRoom = derived([isRoomHost, coHostMode], ([$h, $c]) => $h || $c);
+export const syncLatencyMs = writable(0);
+export const roomReactions = writable([]);
+export const roomId = writable(null);
 
-let _channel   = null;
-let _roomId    = null;
-let _userId    = null;
-let _isHost    = false;
-let _audio     = null;
-let _rafId     = null;
-let _onTerminate = null; // callback when room is force-terminated
-let _syncInterval = null; // host periodic playhead broadcast
+let _channel = null;
+let _roomId = null;
+let _userId = null;
+let _username = 'Guest';
+let _isHost = false;
+let _audio = null;
+let _rafId = null;
+let _onTerminate = null;
+let _syncInterval = null;
+let _pingInterval = null;
+let _clockOffsetMs = 0; // guestClock - hostClock ≈ offset
 
-const DRIFT_THRESHOLD = 1.5; // seconds — only force-seek if drift exceeds this
-const SYNC_INTERVAL   = 4000; // ms — host broadcasts playhead every 4s
+const DRIFT_THRESHOLD = 0.85;
+const SYNC_INTERVAL = 3500;
 
-// ─── Position tracking (rAF for precision) ────────────────────────────────────
 function _trackPos() {
   if (_audio && !_audio.paused) roomPos.set(_audio.currentTime);
   _rafId = requestAnimationFrame(_trackPos);
 }
-function _startRAF() { if (!_rafId) _rafId = requestAnimationFrame(_trackPos); }
-function _stopRAF()  { if (_rafId) { cancelAnimationFrame(_rafId); _rafId = null; } }
+function _startRAF() {
+  if (!_rafId) _rafId = requestAnimationFrame(_trackPos);
+}
+function _stopRAF() {
+  if (_rafId) {
+    cancelAnimationFrame(_rafId);
+    _rafId = null;
+  }
+}
 
-// ─── Audio Element (isolated from global player) ──────────────────────────────
 function _getAudio() {
   if (_audio) return _audio;
   _audio = new Audio();
   _audio.crossOrigin = 'anonymous';
   _audio.preload = 'auto';
 
-  _audio.addEventListener('timeupdate',     () => roomPos.set(_audio.currentTime));
-  _audio.addEventListener('durationchange', () => roomDur.set(isFinite(_audio.duration) ? _audio.duration : 0));
-  _audio.addEventListener('play',           () => { roomPlaying.set(true); _startRAF(); });
-  _audio.addEventListener('pause',          () => { roomPlaying.set(false); _stopRAF(); });
-  _audio.addEventListener('ended',          () => { if (_isHost) _hostAutoNext(); });
+  _audio.addEventListener('timeupdate', () => roomPos.set(_audio.currentTime));
+  _audio.addEventListener('durationchange', () =>
+    roomDur.set(isFinite(_audio.duration) ? _audio.duration : 0)
+  );
+  _audio.addEventListener('play', () => {
+    roomPlaying.set(true);
+    _startRAF();
+  });
+  _audio.addEventListener('pause', () => {
+    roomPlaying.set(false);
+    _stopRAF();
+  });
+  _audio.addEventListener('ended', () => {
+    if (_isHost) _hostAutoNext();
+  });
 
   return _audio;
 }
 
-// ─── Host auto-advance ────────────────────────────────────────────────────────
 function _hostAutoNext() {
   const q = get(roomQueue);
   const cur = get(roomSong);
   if (!q.length) return;
-  const idx = q.findIndex(s => s.id === cur?.id);
+  const idx = q.findIndex(s => String(s.id) === String(cur?.id));
   const next = idx + 1 < q.length ? q[idx + 1] : null;
   if (next) broadcastPlaySong(next);
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// PUBLIC API
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/**
- * Join a room. Sets up Broadcast + Presence channels.
- */
 export async function joinRoom(id, userId, username, host, onTerminate) {
   if (_channel) await leaveRoom();
 
-  _roomId = id; _userId = userId; _isHost = host;
+  // Pause solo player so room audio never collides
+  try {
+    const solo = getGlobalAudio();
+    if (solo && !solo.paused) solo.pause();
+  } catch {}
+
+  _roomId = id;
+  _userId = userId;
+  _username = username || 'Guest';
+  _isHost = host;
+  _clockOffsetMs = 0;
   _onTerminate = onTerminate || null;
   roomId.set(id);
   isRoomHost.set(host);
+  coHostMode.set(false);
+  syncLatencyMs.set(0);
+  roomReactions.set([]);
   roomState.set('idle');
+  roomName.set('Room');
 
   const audio = _getAudio();
 
-  // ── Create channel ────────────────────────────────────────────────────────
   _channel = sb.channel(`room:${id}`, {
     config: { broadcast: { self: false }, presence: { key: userId } },
   });
 
-  // ── BROADCAST: State sync (zero DB writes) ────────────────────────────────
-  _channel.on('broadcast', { event: 'state' }, ({ payload }) => {
-    if (_isHost) return; // host is the source of truth
+  // RTT + Clock-offset calibration
+  _channel.on('broadcast', { event: 'ping' }, ({ payload }) => {
+    if (_isHost && payload?.from && _channel) {
+      _channel.send({
+        type: 'broadcast',
+        event: 'pong',
+        payload: { to: payload.from, clientSentAt: payload.clientSentAt, hostNow: Date.now() },
+      });
+    }
+  });
 
-    const { action, song, pos: p, queue: q, sentAt } = payload;
-    const latency = sentAt ? (Date.now() - sentAt) / 1000 : 0;
+  _channel.on('broadcast', { event: 'pong' }, ({ payload }) => {
+    if (_isHost || !payload || payload.to !== _userId) return;
+    const rtt = Math.max(0, Date.now() - (payload.clientSentAt || Date.now()));
+    const oneWay = rtt / 2;
+    syncLatencyMs.set(Math.round(oneWay));
+    if (payload.hostNow) {
+      _clockOffsetMs = Date.now() - (payload.hostNow + oneWay);
+    }
+  });
+
+  _channel.on('broadcast', { event: 'cohost' }, ({ payload }) => {
+    if (typeof payload?.enabled === 'boolean') coHostMode.set(payload.enabled);
+  });
+
+  _channel.on('broadcast', { event: 'cohost_ctrl' }, ({ payload }) => {
+    if (!_isHost || !get(coHostMode) || !payload) return;
+    if (payload.cmd === 'play' && payload.song) broadcastPlaySong(payload.song);
+    else if (payload.cmd === 'toggle') roomTogglePlay();
+    else if (payload.cmd === 'seek' && typeof payload.pos === 'number') broadcastSeek(payload.pos);
+    else if (payload.cmd === 'next') broadcastSkipNext();
+    else if (payload.cmd === 'prev') broadcastSkipPrev();
+  });
+
+  _channel.on('broadcast', { event: 'reaction' }, ({ payload }) => {
+    if (payload?.emoji) _pushLocalReaction(payload.emoji, payload.username || 'Friend');
+  });
+
+  _channel.on('broadcast', { event: 'state' }, ({ payload }) => {
+    if (_isHost) return;
+
+    const { action, song, pos: p, queue: q, sentAt, coHost } = payload;
+    if (typeof coHost === 'boolean') coHostMode.set(coHost);
+    const estHostNow = Date.now() - _clockOffsetMs;
+    const latency = sentAt ? Math.max(0, Math.min(5, (estHostNow - sentAt) / 1000)) : 0;
 
     if (q) roomQueue.set(q);
 
     switch (action) {
       case 'play':
-        if (song) {
+        if (song?.url) {
           roomSong.set(song);
-          audio.src = song.url;
-          audio.currentTime = (p || 0) + latency;
+          if (audio.src !== song.url) audio.src = song.url;
+          audio.currentTime = Math.max(0, (p || 0) + latency);
           audio.play().catch(() => {});
           roomState.set('playing');
         }
@@ -120,12 +185,12 @@ export async function joinRoom(id, userId, username, host, onTerminate) {
         break;
 
       case 'seek':
-        audio.currentTime = (p || 0) + latency;
+        audio.currentTime = Math.max(0, (p || 0) + latency);
         roomPos.set(audio.currentTime);
         break;
 
       case 'skip':
-        if (song) {
+        if (song?.url) {
           roomSong.set(song);
           audio.src = song.url;
           audio.currentTime = 0;
@@ -135,122 +200,255 @@ export async function joinRoom(id, userId, username, host, onTerminate) {
         break;
 
       case 'queue_update':
-        // queue already set above
         break;
 
       case 'sync_playhead': {
-        // Drift compensation: only force-seek if drift > threshold
-        if (audio.paused || !p) break;
+        if (song?.url && (!get(roomSong) || String(get(roomSong).id) !== String(song.id))) {
+          roomSong.set(song);
+          audio.src = song.url;
+          audio.currentTime = Math.max(0, (p || 0) + latency);
+          audio.play().catch(() => {});
+          roomState.set('playing');
+          break;
+        }
+        if (audio.paused || p == null) break;
         const truePos = p + latency;
         const drift = Math.abs(audio.currentTime - truePos);
         if (drift > DRIFT_THRESHOLD) {
           audio.currentTime = truePos;
         }
-        // Otherwise let browser audio clock run freely — no stutters
         break;
       }
     }
   });
 
-  // ── BROADCAST: Guest queue requests (host receives and merges) ───────────
   _channel.on('broadcast', { event: 'queue_request' }, ({ payload }) => {
-    if (!_isHost) return; // only host processes queue requests
+    if (!_isHost) return;
     const { song } = payload;
     if (!song) return;
-    // Merge into queue if not duplicate, then rebroadcast
     const q = get(roomQueue);
-    if (q.find(s => s.id === song.id)) return;
-    const next = [...q, song];
+    if (q.find(s => String(s.id) === String(song.id))) return;
+    const next = _sortRoomQueue([...q, { ...song, votes: 0, voters: [] }]);
     roomQueue.set(next);
     _channel.send({
-      type: 'broadcast', event: 'state',
+      type: 'broadcast',
+      event: 'state',
       payload: { action: 'queue_update', queue: next, sentAt: Date.now() },
     });
     _persistQueue(next);
   });
 
-  // ── BROADCAST: Poll events ────────────────────────────────────────────────
+  _channel.on('broadcast', { event: 'queue_vote' }, ({ payload }) => {
+    if (!_isHost || !payload?.songId || !payload?.userId) return;
+    _applyQueueVote(payload.songId, payload.userId);
+  });
+
   _channel.on('broadcast', { event: 'poll' }, ({ payload }) => {
     roomPoll.set(payload);
   });
 
-  // ── BROADCAST: Room terminated by admin ───────────────────────────────────
   _channel.on('broadcast', { event: 'terminated' }, () => {
     showToast('Room has been closed by the host');
     leaveRoom();
     if (_onTerminate) _onTerminate();
   });
 
-  // ── PRESENCE: User list ───────────────────────────────────────────────────
   _channel.on('presence', { event: 'sync' }, () => {
     const state = _channel.presenceState();
     const members = Object.entries(state).map(([uid, [meta]]) => ({
       id: uid,
       username: meta?.username || 'Guest',
+      isHost: !!meta?.isHost,
       joinedAt: meta?.online_at,
     }));
     roomMembers.set(members);
   });
 
-  // ── Subscribe ─────────────────────────────────────────────────────────────
-  await _channel.subscribe(async (status) => {
+  await _channel.subscribe(async status => {
     if (status === 'SUBSCRIBED') {
-      await _channel.track({ username, online_at: new Date().toISOString() });
-
-      // If host, load room state from DB once
-      if (_isHost) {
-        try {
-          const { data: room } = await sb.from('rooms').select('*').eq('id', id).single();
-          if (room?.current_song) {
-            roomSong.set(room.current_song);
-            audio.src = room.current_song.url;
-          }
-          if (room?.queue) roomQueue.set(room.queue);
-        } catch { /* fresh room */ }
+      await _channel.track({ username, isHost: host, online_at: new Date().toISOString() });
+      if (!host) {
+        _sendPing();
+        clearInterval(_pingInterval);
+        _pingInterval = setInterval(_sendPing, 10000);
       }
+
+      // Hydrate room name, queue, and current song for BOTH host and late-joining listeners
+      try {
+        const { data: room } = await sb
+          .from('rooms')
+          .select('name, current_song, queue, status')
+          .eq('id', id)
+          .single();
+        if (room?.name) roomName.set(room.name);
+        if (room?.queue) roomQueue.set(room.queue);
+        if (room?.current_song?.url) {
+          roomSong.set(room.current_song);
+          audio.src = room.current_song.url;
+          if (!_isHost && room.status === 'playing') {
+            audio.play().catch(() => {});
+            roomState.set('playing');
+          }
+        }
+      } catch { /* fresh room */ }
     }
   });
 }
 
-/**
- * Leave / cleanup
- */
 export async function leaveRoom() {
   _stopRAF();
   _stopSync();
+  if (_pingInterval) {
+    clearInterval(_pingInterval);
+    _pingInterval = null;
+  }
   if (_channel) {
-    try { await _channel.untrack(); } catch {}
-    try { await _channel.unsubscribe(); } catch {}
+    try {
+      await _channel.untrack();
+    } catch {}
+    try {
+      await _channel.unsubscribe();
+    } catch {}
     sb.removeChannel(_channel);
     _channel = null;
   }
-  if (_audio) { _audio.pause(); _audio.src = ''; }
+  if (_audio) {
+    _audio.pause();
+    _audio.src = '';
+  }
   _audio = null;
-  _roomId = null; _userId = null; _isHost = false;
-  roomState.set('idle'); roomMembers.set([]); roomQueue.set([]);
-  roomSong.set(null); roomPlaying.set(false); roomPos.set(0); roomDur.set(0);
-  roomPoll.set(null); isRoomHost.set(false); roomId.set(null);
+  _roomId = null;
+  _userId = null;
+  _isHost = false;
+  _clockOffsetMs = 0;
+  roomState.set('idle');
+  roomName.set('Room');
+  roomMembers.set([]);
+  roomQueue.set([]);
+  roomSong.set(null);
+  roomPlaying.set(false);
+  roomPos.set(0);
+  roomDur.set(0);
+  roomPoll.set(null);
+  isRoomHost.set(false);
+  coHostMode.set(false);
+  syncLatencyMs.set(0);
+  roomReactions.set([]);
+  roomId.set(null);
 }
 
-// ── Host periodic playhead sync ─────────────────────────────────────────────
+function _sendPing() {
+  if (!_channel || _isHost) return;
+  _channel.send({
+    type: 'broadcast',
+    event: 'ping',
+    payload: { from: _userId, clientSentAt: Date.now() },
+  });
+}
+
+function _pushLocalReaction(emoji, username) {
+  const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const x = 14 + Math.random() * 72; // % horizontal
+  roomReactions.update(list => [...list.slice(-14), { id, emoji, username, x }]);
+  setTimeout(() => {
+    roomReactions.update(list => list.filter(r => r.id !== id));
+  }, 2300);
+}
+
+export function sendRoomReaction(emoji) {
+  if (!emoji) return;
+  _pushLocalReaction(emoji, _username);
+  if (_channel) {
+    _channel.send({
+      type: 'broadcast',
+      event: 'reaction',
+      payload: { emoji, username: _username, sentAt: Date.now() },
+    });
+  }
+}
+
+export function toggleCoHostMode() {
+  if (!_isHost) return;
+  coHostMode.update(v => {
+    const next = !v;
+    if (_channel) {
+      _channel.send({ type: 'broadcast', event: 'cohost', payload: { enabled: next } });
+    }
+    return next;
+  });
+}
+
+function _sortRoomQueue(list) {
+  const curId = String(get(roomSong)?.id || '');
+  const curIdx = list.findIndex(s => String(s.id) === curId);
+  if (curIdx >= 0) {
+    const playedOrCur = list.slice(0, curIdx + 1);
+    const upcoming = list.slice(curIdx + 1).sort((a, b) => (b.votes || 0) - (a.votes || 0));
+    return [...playedOrCur, ...upcoming];
+  }
+  return [...list].sort((a, b) => (b.votes || 0) - (a.votes || 0));
+}
+
+function _applyQueueVote(songId, voterUid) {
+  roomQueue.update(q => {
+    const updated = q.map(item => {
+      if (String(item.id) !== String(songId)) return item;
+      const voters = Array.isArray(item.voters) ? item.voters : [];
+      const hasVoted = voters.includes(voterUid);
+      const nextVoters = hasVoted ? voters.filter(v => v !== voterUid) : [...voters, voterUid];
+      return { ...item, voters: nextVoters, votes: nextVoters.length };
+    });
+    const sorted = _sortRoomQueue(updated);
+    if (_isHost && _channel) {
+      _channel.send({
+        type: 'broadcast',
+        event: 'state',
+        payload: { action: 'queue_update', queue: sorted, sentAt: Date.now() },
+      });
+      _persistQueue(sorted);
+    }
+    return sorted;
+  });
+}
+
+export function upvoteRoomQueue(songId) {
+  if (!_userId || !songId) return;
+  if (_isHost) {
+    _applyQueueVote(songId, _userId);
+  } else if (_channel) {
+    _applyQueueVote(songId, _userId); // optimistic
+    _channel.send({
+      type: 'broadcast',
+      event: 'queue_vote',
+      payload: { songId, userId: _userId },
+    });
+  }
+}
+
 function _startSync() {
   _stopSync();
   if (!_isHost) return;
   _syncInterval = setInterval(() => {
     if (!_channel || !_audio || _audio.paused) return;
     _channel.send({
-      type: 'broadcast', event: 'state',
-      payload: { action: 'sync_playhead', pos: _audio.currentTime, sentAt: Date.now() },
+      type: 'broadcast',
+      event: 'state',
+      payload: {
+        action: 'sync_playhead',
+        song: get(roomSong),
+        pos: _audio.currentTime,
+        coHost: get(coHostMode),
+        sentAt: Date.now(),
+      },
     });
   }, SYNC_INTERVAL);
 }
 function _stopSync() {
-  if (_syncInterval) { clearInterval(_syncInterval); _syncInterval = null; }
+  if (_syncInterval) {
+    clearInterval(_syncInterval);
+    _syncInterval = null;
+  }
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// HOST-ONLY BROADCAST ACTIONS (zero DB writes for real-time state)
-// ═══════════════════════════════════════════════════════════════════════════════
 
 export function broadcastPlaySong(song) {
   if (!_isHost || !_channel || !song?.url) return;
@@ -262,14 +460,12 @@ export function broadcastPlaySong(song) {
   roomState.set('playing');
 
   _channel.send({
-    type: 'broadcast', event: 'state',
-    payload: { action: 'play', song, pos: 0, queue: get(roomQueue), sentAt: Date.now() },
+    type: 'broadcast',
+    event: 'state',
+    payload: { action: 'play', song, pos: 0, queue: get(roomQueue), coHost: get(coHostMode), sentAt: Date.now() },
   });
 
-  // Start periodic playhead sync for guests
   _startSync();
-
-  // Persist current song to DB for late joiners (debounced, non-blocking)
   _persistState(song);
 }
 
@@ -278,10 +474,11 @@ export function broadcastPause() {
   const audio = _getAudio();
   audio.pause();
   roomState.set('paused');
-  _stopSync(); // stop periodic sync when paused
+  _stopSync();
 
   _channel.send({
-    type: 'broadcast', event: 'state',
+    type: 'broadcast',
+    event: 'state',
     payload: { action: 'pause', pos: audio.currentTime, sentAt: Date.now() },
   });
 }
@@ -291,10 +488,11 @@ export function broadcastResume() {
   const audio = _getAudio();
   audio.play().catch(() => {});
   roomState.set('playing');
-  _startSync(); // resume periodic sync
+  _startSync();
 
   _channel.send({
-    type: 'broadcast', event: 'state',
+    type: 'broadcast',
+    event: 'state',
     payload: { action: 'play', song: get(roomSong), pos: audio.currentTime, sentAt: Date.now() },
   });
 }
@@ -306,7 +504,8 @@ export function broadcastSeek(t) {
   roomPos.set(t);
 
   _channel.send({
-    type: 'broadcast', event: 'state',
+    type: 'broadcast',
+    event: 'state',
     payload: { action: 'seek', pos: t, sentAt: Date.now() },
   });
 }
@@ -315,7 +514,7 @@ export function broadcastSkipNext() {
   const q = get(roomQueue);
   const cur = get(roomSong);
   if (!q.length) return;
-  const idx = q.findIndex(s => s.id === cur?.id);
+  const idx = q.findIndex(s => String(s.id) === String(cur?.id));
   const next = idx + 1 < q.length ? q[idx + 1] : q[0];
   broadcastPlaySong(next);
 }
@@ -324,21 +523,20 @@ export function broadcastSkipPrev() {
   const q = get(roomQueue);
   const cur = get(roomSong);
   if (!q.length) return;
-  const idx = q.findIndex(s => s.id === cur?.id);
+  const idx = q.findIndex(s => String(s.id) === String(cur?.id));
   const prev = idx > 0 ? q[idx - 1] : q[q.length - 1];
   broadcastPlaySong(prev);
 }
 
-// ── Queue Management ────────────────────────────────────────────────────────
 export function addToRoomQueue(song) {
   if (_isHost) {
-    // Host: directly merge and broadcast
     roomQueue.update(q => {
-      if (q.find(s => s.id === song.id)) return q;
+      if (q.find(s => String(s.id) === String(song.id))) return q;
       const next = [...q, song];
       if (_channel) {
         _channel.send({
-          type: 'broadcast', event: 'state',
+          type: 'broadcast',
+          event: 'state',
           payload: { action: 'queue_update', queue: next, sentAt: Date.now() },
         });
         _persistQueue(next);
@@ -346,9 +544,9 @@ export function addToRoomQueue(song) {
       return next;
     });
   } else if (_channel) {
-    // Guest: send request to host
     _channel.send({
-      type: 'broadcast', event: 'queue_request',
+      type: 'broadcast',
+      event: 'queue_request',
       payload: { song, userId: _userId, sentAt: Date.now() },
     });
     showToast(`Requested "${song.title}" to be added`);
@@ -357,10 +555,11 @@ export function addToRoomQueue(song) {
 
 export function removeFromRoomQueue(songId) {
   roomQueue.update(q => {
-    const next = q.filter(s => s.id !== songId);
+    const next = q.filter(s => String(s.id) !== String(songId));
     if (_isHost && _channel) {
       _channel.send({
-        type: 'broadcast', event: 'state',
+        type: 'broadcast',
+        event: 'state',
         payload: { action: 'queue_update', queue: next, sentAt: Date.now() },
       });
       _persistQueue(next);
@@ -369,10 +568,15 @@ export function removeFromRoomQueue(songId) {
   });
 }
 
-// ── Polling ─────────────────────────────────────────────────────────────────
+// ── Polling (normalized option objects matching RoomPlayer.svelte) ─────────────
 export function broadcastPoll(question, options) {
   if (!_isHost || !_channel) return;
-  const poll = { question, options, votes: {}, createdAt: Date.now() };
+  const poll = {
+    question,
+    options: options.map(text => ({ text, votes: 0, voters: [] })),
+    active: true,
+    createdAt: Date.now(),
+  };
   roomPoll.set(poll);
   _channel.send({ type: 'broadcast', event: 'poll', payload: poll });
 }
@@ -380,46 +584,78 @@ export function broadcastPoll(question, options) {
 export function votePoll(optionIdx) {
   if (!_channel || !_userId) return;
   const poll = get(roomPoll);
-  if (!poll) return;
-  poll.votes[_userId] = optionIdx;
-  roomPoll.set({ ...poll });
-  _channel.send({ type: 'broadcast', event: 'poll', payload: { ...poll } });
+  if (!poll?.active || !poll.options?.[optionIdx]) return;
+  const updatedOptions = poll.options.map((opt, idx) => {
+    const filtered = (opt.voters || []).filter(v => v !== _userId);
+    const voters = idx === optionIdx ? [...filtered, _userId] : filtered;
+    return { ...opt, voters, votes: voters.length };
+  });
+  const nextPoll = { ...poll, options: updatedOptions };
+  roomPoll.set(nextPoll);
+  _channel.send({ type: 'broadcast', event: 'poll', payload: nextPoll });
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// CONVENIENCE ALIASES (consumed by RoomPlayer.svelte)
-// ═══════════════════════════════════════════════════════════════════════════════
-
-/** Toggle play/pause from host */
 export function roomTogglePlay() {
-  if (!_isHost) return;
+  if (!_isHost) {
+    if (get(coHostMode) && _channel) {
+      _channel.send({ type: 'broadcast', event: 'cohost_ctrl', payload: { cmd: 'toggle' } });
+    }
+    return;
+  }
   const audio = _getAudio();
   if (audio.paused) broadcastResume();
   else broadcastPause();
 }
 
-/** Seek to time `t` (seconds) */
-export function roomSeek(t) { broadcastSeek(t); }
+export function roomSeek(t) {
+  if (!_isHost) {
+    if (get(coHostMode) && _channel) {
+      _channel.send({ type: 'broadcast', event: 'cohost_ctrl', payload: { cmd: 'seek', pos: t } });
+    }
+    return;
+  }
+  broadcastSeek(t);
+}
 
-/** Set room audio volume (0-1). Local only — not broadcast. */
 export function roomSetVolume(v) {
   const audio = _getAudio();
   audio.volume = Math.max(0, Math.min(1, v));
 }
 
-/** Skip to next track */
-export function nextTrack() { broadcastSkipNext(); }
+export function nextTrack() {
+  if (!_isHost) {
+    if (get(coHostMode) && _channel) {
+      _channel.send({ type: 'broadcast', event: 'cohost_ctrl', payload: { cmd: 'next' } });
+    }
+    return;
+  }
+  broadcastSkipNext();
+}
 
-/** Skip to previous track */
-export function prevTrack() { broadcastSkipPrev(); }
+export function prevTrack() {
+  if (!_isHost) {
+    if (get(coHostMode) && _channel) {
+      _channel.send({ type: 'broadcast', event: 'cohost_ctrl', payload: { cmd: 'prev' } });
+    }
+    return;
+  }
+  broadcastSkipPrev();
+}
 
-/** Play a specific track (host-only) */
-export function playTrack(song) { broadcastPlaySong(song); }
+export function playTrack(song) {
+  if (!_isHost) {
+    if (get(coHostMode) && _channel && song) {
+      _channel.send({ type: 'broadcast', event: 'cohost_ctrl', payload: { cmd: 'play', song } });
+    }
+    return;
+  }
+  broadcastPlaySong(song);
+}
 
-/** Start a poll (host-only) */
-export function startPoll(question, options) { broadcastPoll(question, options); }
+export function startPoll(question, options) {
+  broadcastPoll(question, options);
+}
 
-/** End the active poll */
 export function endPoll() {
   roomPoll.set(null);
   if (_channel) {
@@ -427,57 +663,57 @@ export function endPoll() {
   }
 }
 
-/** Generate a shareable invite link for the current room */
 export function getInviteLink() {
   const id = _roomId || get(roomId);
   return `${window.location.origin}?room=${id}`;
 }
 
-// ── Room Deletion (Admin) ───────────────────────────────────────────────────
 export async function deleteRoom(id) {
-  // 1. Broadcast termination to all connected clients
   if (_channel) {
     _channel.send({ type: 'broadcast', event: 'terminated', payload: {} });
   }
-  // 2. Small delay to ensure broadcast reaches all clients
   await new Promise(r => setTimeout(r, 300));
-  // 3. Delete from DB (cascades to room_members, room_queue, room_polls)
   try {
     await sb.from('rooms').delete().eq('id', id);
   } catch (e) {
     console.error('[Room] Delete failed:', e.message);
   }
-  // 4. Clean up local state
   await leaveRoom();
 }
 
-// ── Password Verification (secure — checks DB, not client-side) ─────────────
 export async function verifyRoomPassword(id, inputPass) {
   try {
-    const { data, error } = await sb.from('rooms')
-      .select('passcode').eq('id', id).single();
+    const { data, error } = await sb.rpc('verify_room_passcode', {
+      p_room_id: id,
+      p_passcode: inputPass || '',
+    });
+    if (!error) return !!data;
+  } catch {}
+  // Fallback if RPC wasn't run yet
+  try {
+    const { data, error } = await sb.from('rooms').select('passcode').eq('id', id).single();
     if (error) throw error;
-    if (!data.passcode) return true; // no password required
+    if (!data.passcode) return true;
     return data.passcode === inputPass;
   } catch {
     return false;
   }
 }
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// INTERNAL: Debounced DB persistence (non-blocking, for late joiners)
-// ═══════════════════════════════════════════════════════════════════════════════
 let _persistTimer = null;
 function _persistState(song) {
   clearTimeout(_persistTimer);
   _persistTimer = setTimeout(async () => {
     if (!_roomId) return;
     try {
-      await sb.from('rooms').update({
-        current_song: song,
-        queue: get(roomQueue),
-        status: 'playing',
-      }).eq('id', _roomId);
+      await sb
+        .from('rooms')
+        .update({
+          current_song: song,
+          queue: get(roomQueue),
+          status: 'playing',
+        })
+        .eq('id', _roomId);
     } catch { /* non-critical */ }
   }, 1500);
 }
