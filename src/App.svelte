@@ -2,9 +2,13 @@
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { quintOut } from 'svelte/easing';
-  import { user, authLoading, page, currentView, toast, initLibrary } from '$lib/stores/app.js';
-  import { queue, qIdx, playing, currentSong, playSong } from '$lib/stores/player.js';
+  import { user, authLoading, page, currentView, toast, initLibrary, navigateTo, navigateBack, reportPlayTelemetry } from '$lib/stores/app.js';
+  import { queue, qIdx, playing, pos, currentSong, playSong, playNow, restorePlaybackSnapshot, registerTelemetryHook } from '$lib/stores/player.js';
   import { getSession, ADMIN_EMAIL } from '$lib/services/supabase.js';
+  import { restoreSyncySession } from '$lib/services/faceAuth.js';
+  import { getSongDetails } from '$lib/services/musicApi.js';
+  import { startSyncyConnect, pushConnectPresence } from '$lib/services/connect.js';
+  import { App as CapApp } from '@capacitor/app';
 
   import Login       from './pages/Login.svelte';
   import Signup      from './pages/Signup.svelte';
@@ -17,52 +21,139 @@
   import Admin       from './pages/Admin.svelte';
   import Artist      from './pages/Artist.svelte';
   import Collection  from './pages/Collection.svelte';
+  import Wrapped     from './pages/Wrapped.svelte';
+  import Settings    from './pages/Settings.svelte';
   import MiniPlayer  from './components/MiniPlayer.svelte';
   import BottomNav   from './components/BottomNav.svelte';
+  import DesktopRail from './components/DesktopRail.svelte';
+  import DesktopContextPanel from './components/DesktopContextPanel.svelte';
+  import ConnectModal from './components/ConnectModal.svelte';
 
   let authPage = 'login';
   let roomId   = null;
+  let showConnectModal = false;
 
   // ── Check if admin ────────────────────────────────────────────────────────
   $: isAdmin = $user && ADMIN_EMAIL && $user.email === ADMIN_EMAIL;
 
-  // ── Persist page/queue state to survive reloads ───────────────────────────
-  const SS_VIEW  = 'syncy:view';
-  const SS_QUEUE = 'syncy:queue';
-  const SS_QIDX  = 'syncy:qIdx';
+  // ── Persist page/queue/position safely ONLY after initial hydration ──────
+  const LS_VIEW   = 'syncy:view_state';
+  const LS_PLAYER = 'syncy:player_state';
+  let stateHydrated = false;
+  let lastPosSave = 0;
 
-  // Save on every change
-  $: if ($currentView) { try { sessionStorage.setItem(SS_VIEW, JSON.stringify($currentView)); } catch {} }
-  $: if ($queue) { try { sessionStorage.setItem(SS_QUEUE, JSON.stringify($queue)); } catch {} }
-  $: { try { sessionStorage.setItem(SS_QIDX, String($qIdx)); } catch {} }
+  function savePlayerSnapshot() {
+    if (!stateHydrated) return;
+    try {
+      const q = $queue;
+      if (Array.isArray(q) && q.length > 0) {
+        localStorage.setItem(LS_PLAYER, JSON.stringify({
+          queue: q.slice(0, 80),
+          qIdx: $qIdx,
+          pos: Math.floor($pos || 0),
+          savedAt: Date.now(),
+        }));
+      } else {
+        localStorage.removeItem(LS_PLAYER);
+      }
+    } catch {}
+  }
+
+  $: if (stateHydrated && $currentView) {
+    try {
+      if ($currentView.page !== 'room') {
+        localStorage.setItem(LS_VIEW, JSON.stringify($currentView));
+      }
+    } catch {}
+  }
+  $: if (stateHydrated && ($queue || $qIdx !== undefined)) {
+    savePlayerSnapshot();
+  }
+  $: if (stateHydrated && $pos !== undefined) {
+    const now = Date.now();
+    if (now - lastPosSave > 1500) {
+      lastPosSave = now;
+      savePlayerSnapshot();
+    }
+  }
+  $: if ($user?.id) { startSyncyConnect($user.id); }
+  $: if ($currentSong || $playing !== undefined) { pushConnectPresence(); }
 
   onMount(async () => {
-    const u = await getSession();
+    registerTelemetryHook(evt => reportPlayTelemetry(evt));
+    window.addEventListener('beforeunload', savePlayerSnapshot);
+    let backHandle = null;
+    try {
+      backHandle = await CapApp.addListener('backButton', ({ canGoBack }) => {
+        if ($currentView?.page && $currentView.page !== 'home') {
+          navigateBack();
+        } else if (!canGoBack) {
+          CapApp.exitApp().catch(() => {});
+        }
+      });
+    } catch {}
+
+    let u = await getSession();
+    if (!u) u = await restoreSyncySession();
     if (u) {
+      try { localStorage.setItem('syncy:last_user', JSON.stringify(u)); } catch {}
       user.set(u);
       initLibrary(u.id);
 
-      // Restore session state after auth
-      try {
-        const savedView = sessionStorage.getItem(SS_VIEW);
-        if (savedView) {
-          const v = JSON.parse(savedView);
-          if (v && v.page) {
-            currentView.set(v);
+      // Deep links (?room=, ?track=, ?album=, ?playlist=)
+      const params = new URLSearchParams(window.location.search);
+      const qRoom = params.get('room');
+      const qTrack = params.get('track');
+      const qAlbum = params.get('album');
+      const qPlaylist = params.get('playlist');
+
+      if (qRoom) {
+        roomId = qRoom;
+        page.set('room');
+      } else if (qAlbum) {
+        navigateTo('collection', qAlbum, 'albums');
+      } else if (qPlaylist) {
+        navigateTo('collection', qPlaylist, 'playlists');
+      } else if (qTrack) {
+        getSongDetails(qTrack).then(s => {
+          if (s?.url) { playNow(s); page.set('player'); }
+        }).catch(() => {});
+      } else {
+        try {
+          const savedView = localStorage.getItem(LS_VIEW) || sessionStorage.getItem('syncy:view');
+          if (savedView) {
+            const v = JSON.parse(savedView);
+            if (v && v.page && v.page !== 'room') {
+              currentView.set(v);
+            }
           }
-        }
-        const savedQueue = sessionStorage.getItem(SS_QUEUE);
-        const savedIdx   = sessionStorage.getItem(SS_QIDX);
-        if (savedQueue) {
-          const q = JSON.parse(savedQueue);
-          if (Array.isArray(q) && q.length > 0) {
-            queue.set(q);
-            const idx = parseInt(savedIdx || '0', 10);
-            qIdx.set(Math.min(idx, q.length - 1));
+        } catch {}
+      }
+
+      try {
+        const rawPlayer = localStorage.getItem(LS_PLAYER);
+        if (rawPlayer) {
+          const snap = JSON.parse(rawPlayer);
+          if (Array.isArray(snap?.queue) && snap.queue.length > 0) {
+            await restorePlaybackSnapshot({
+              queueList: snap.queue,
+              idx: snap.qIdx || 0,
+              seekPos: snap.pos || 0,
+            });
+          }
+        } else {
+          const savedQueue = sessionStorage.getItem('syncy:queue');
+          const savedIdx   = sessionStorage.getItem('syncy:qIdx');
+          if (savedQueue) {
+            const q = JSON.parse(savedQueue);
+            if (Array.isArray(q) && q.length > 0) {
+              await restorePlaybackSnapshot({ queueList: q, idx: parseInt(savedIdx || '0', 10), seekPos: 0 });
+            }
           }
         }
       } catch {}
     }
+    stateHydrated = true;
     authLoading.set(false);
   });
 </script>
@@ -94,7 +185,11 @@
   {/if}
 
 {:else}
-  <div class="shell">
+  <div class="shell" class:no-context={$currentView.page === 'room'}>
+    {#if $currentView.page !== 'room'}
+      <DesktopRail {isAdmin} />
+    {/if}
+
     <div class="page-area">
       {#key $currentView.page + ($currentView.id || '')}
         <div class="page-wrap"
@@ -112,6 +207,10 @@
             <Rooms on:enter={e => { roomId=e.detail; page.set('room'); }} />
           {:else if $currentView.page === 'room'}
             <RoomPlayer {roomId} on:leave={() => { page.set('rooms'); roomId=null; }} />
+          {:else if $currentView.page === 'wrapped'}
+            <Wrapped />
+          {:else if $currentView.page === 'settings'}
+            <Settings />
           {:else if $currentView.page === 'admin' && isAdmin}
             <Admin />
           {:else if $currentView.page === 'artist' && $currentView.id}
@@ -123,14 +222,22 @@
       {/key}
     </div>
 
+    {#if $currentView.page !== 'room'}
+      <DesktopContextPanel on:openConnect={() => (showConnectModal = true)} />
+    {/if}
+
     {#if $currentView.page !== 'player' && $currentView.page !== 'room' && $currentSong}
-      <MiniPlayer />
+      <MiniPlayer on:openConnect={() => (showConnectModal = true)} />
     {/if}
 
     {#if $currentView.page !== 'room'}
       <BottomNav {isAdmin} />
     {/if}
   </div>
+{/if}
+
+{#if showConnectModal}
+  <ConnectModal on:close={() => (showConnectModal = false)} />
 {/if}
 
 <!-- Toast -->
