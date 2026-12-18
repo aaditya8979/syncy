@@ -1,11 +1,14 @@
 <script>
+  import { createEventDispatcher } from 'svelte';
   import { page } from '$lib/stores/app.js';
   import { currentSong, playing, pct, togglePlay, skipNext } from '$lib/stores/player.js';
+  import { connectDevices, activeTargetDevice, selectConnectTarget, connectDeviceId } from '$lib/services/connect.js';
 
+  const D = createEventDispatcher();
   $: longTitle = ($currentSong?.title?.length ?? 0) > 22;
 </script>
 
-<div class="mp" on:click={() => page.set('player')} role="button" tabindex="0"
+<div class="mp mplayer" on:click={() => page.set('player')} role="button" tabindex="0"
   on:keydown={e => e.key === 'Enter' && page.set('player')}>
 
   <!-- Ambient progress bar — glued to bottom edge -->
@@ -36,11 +39,29 @@
         <div class="mp-title-static">{$currentSong?.title ?? 'Nothing playing'}</div>
       {/if}
     </div>
-    <div class="mp-artist">{$currentSong?.artist ?? ''}</div>
+    <div class="mp-artist">
+      {#if $activeTargetDevice}
+        <span style="color:var(--a3)">📡 Playing on {$activeTargetDevice.name}</span>
+      {:else}
+        {$currentSong?.artist ?? ''}
+      {/if}
+    </div>
   </div>
 
   <!-- Controls — stopPropagation so tap doesn't open player -->
   <div class="mp-ctrls" on:click|stopPropagation role="none">
+    {#if $activeTargetDevice}
+      <button class="chip on" style="padding:2px 7px;font-size:9.5px;margin-right:2px" title="Switch back to this device"
+        on:click={() => selectConnectTarget(connectDeviceId)}>This Device</button>
+    {/if}
+    <button class="mp-btn" style="position:relative" on:click={() => D('openConnect')} aria-label="Syncy Connect Devices" title="Syncy Connect">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+      </svg>
+      {#if $connectDevices.length > 1}
+        <span style="position:absolute;top:4px;right:4px;width:6px;height:6px;border-radius:50%;background:var(--a4)"></span>
+      {/if}
+    </button>
     <button class="mp-btn" on:click={togglePlay} aria-label={$playing ? 'Pause' : 'Play'}>
       {#if $playing}
         <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
