@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { adminGetActivity, adminGetRooms } from '$lib/services/supabase.js';
-  import { user, page } from '$lib/stores/app.js';
+  import { user, navigateBack } from '$lib/stores/app.js';
 
   let tab = 'activity';
   let activity = [], rooms = [], loading = true;
@@ -28,7 +28,7 @@
 
 <div class="admin" in:fly={{ y:12, duration:280 }}>
   <header class="hdr">
-    <button class="ctrl-btn" on:click={() => page.set('home')}>
+    <button class="ctrl-btn" on:click={navigateBack} aria-label="Back">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
     </button>
     <div style="display:flex;flex-direction:column;flex:1">

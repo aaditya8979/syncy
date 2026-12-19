@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { quintOut } from 'svelte/easing';
-  import { user, authLoading, page, currentView, toast, initLibrary, navigateTo, navigateBack, reportPlayTelemetry } from '$lib/stores/app.js';
+  import { user, authLoading, page, currentView, toast, initLibrary, initNavigation, canNavigateBack, navigateTo, navigateBack, reportPlayTelemetry } from '$lib/stores/app.js';
   import { queue, qIdx, playing, pos, currentSong, playSong, playNow, restorePlaybackSnapshot, registerTelemetryHook } from '$lib/stores/player.js';
   import { getSession, ADMIN_EMAIL } from '$lib/services/supabase.js';
   import { restoreSyncySession } from '$lib/services/faceAuth.js';
@@ -84,10 +84,10 @@
     window.addEventListener('beforeunload', savePlayerSnapshot);
     let backHandle = null;
     try {
-      backHandle = await CapApp.addListener('backButton', ({ canGoBack }) => {
-        if ($currentView?.page && $currentView.page !== 'home') {
+      backHandle = await CapApp.addListener('backButton', () => {
+        if (canNavigateBack()) {
           navigateBack();
-        } else if (!canGoBack) {
+        } else {
           CapApp.exitApp().catch(() => {});
         }
       });
@@ -96,7 +96,7 @@
         try {
           const parsed = new URL(url);
           const p = parsed.searchParams;
-          if (p.get('room')) { roomId = p.get('room'); page.set('room'); }
+          if (p.get('room')) { roomId = p.get('room'); navigateTo('room', roomId, 'room'); }
           else if (p.get('album')) { navigateTo('collection', p.get('album'), 'albums'); }
           else if (p.get('playlist')) { navigateTo('collection', p.get('playlist'), 'playlists'); }
           else if (p.get('track')) {
@@ -124,25 +124,28 @@
 
       if (qRoom) {
         roomId = qRoom;
-        page.set('room');
+        initNavigation({ page: 'room', id: qRoom, type: 'room' });
       } else if (qAlbum) {
-        navigateTo('collection', qAlbum, 'albums');
+        initNavigation({ page: 'collection', id: qAlbum, type: 'albums' });
       } else if (qPlaylist) {
-        navigateTo('collection', qPlaylist, 'playlists');
+        initNavigation({ page: 'collection', id: qPlaylist, type: 'playlists' });
       } else if (qTrack) {
+        initNavigation({ page: 'home', id: null, type: null });
         getSongDetails(qTrack).then(s => {
           if (s?.url) { playNow(s); page.set('player'); }
         }).catch(() => {});
       } else {
+        let initialView = { page: 'home', id: null, type: null };
         try {
           const savedView = localStorage.getItem(LS_VIEW) || sessionStorage.getItem('syncy:view');
           if (savedView) {
             const v = JSON.parse(savedView);
             if (v && v.page && v.page !== 'room') {
-              currentView.set(v);
+              initialView = v;
             }
           }
         } catch {}
+        initNavigation(initialView);
       }
 
       try {
@@ -167,6 +170,8 @@
           }
         }
       } catch {}
+    } else {
+      initNavigation({ page: 'home', id: null, type: null });
     }
     stateHydrated = true;
     authLoading.set(false);
@@ -206,7 +211,7 @@
     {/if}
 
     <div class="page-area">
-      {#key $currentView.page + ($currentView.id || '')}
+      {#key $currentView.page + '|' + ($currentView.id || '') + '|' + ($currentView.page === 'collection' ? ($currentView.type || '') : '')}
         <div class="page-wrap"
           in:fly={{ y: 15, duration: 250, easing: quintOut }}
           out:fade={{ duration: 120 }}>
@@ -219,9 +224,9 @@
           {:else if $currentView.page === 'library'}
             <Library />
           {:else if $currentView.page === 'rooms'}
-            <Rooms on:enter={e => { roomId=e.detail; page.set('room'); }} />
+            <Rooms on:enter={e => { roomId=e.detail; navigateTo('room', e.detail, 'room'); }} />
           {:else if $currentView.page === 'room'}
-            <RoomPlayer {roomId} on:leave={() => { page.set('rooms'); roomId=null; }} />
+            <RoomPlayer roomId={$currentView.id || roomId} on:leave={() => { roomId=null; navigateBack(); }} />
           {:else if $currentView.page === 'wrapped'}
             <Wrapped />
           {:else if $currentView.page === 'settings'}

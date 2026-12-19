@@ -7,7 +7,7 @@
     eqEnabled, eqPreset, EQ_PRESETS, applyEqPreset, crossfadeSec,
     playbackRate, sleepMode, sleepRemainingSec, setSleepTimer,
     setPlayerVolume, togglePlayerMute } from '$lib/stores/player.js';
-  import { liked, toggleLike, playlists, addSongToPlaylist, page, showToast, shareItem, downloadTrack, navigateTo } from '$lib/stores/app.js';
+  import { liked, toggleLike, playlists, addSongToPlaylist, page, showToast, shareItem, downloadTrack, navigateTo, navigateBack } from '$lib/stores/app.js';
   import { connectDevices, activeTargetDevice, selectConnectTarget, connectDeviceId } from '$lib/services/connect.js';
   import SongRow from '../components/SongRow.svelte';
   import Lyrics from '../components/Lyrics.svelte';
@@ -124,7 +124,7 @@
     </div>
   {/if}
   <header class="hdr">
-    <button class="ctrl-btn" on:click={() => page.set('home')}>
+    <button class="ctrl-btn" on:click={navigateBack} aria-label="Back">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
         <path d="M19 12H5M12 5l-7 7 7 7"/>
       </svg>

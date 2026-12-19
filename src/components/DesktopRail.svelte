@@ -50,11 +50,11 @@
 
   <div class="dr-sec">
     <div class="dr-sec-title">Quick Collections</div>
-    <button class="dr-pl" on:click={() => navigateTo('library')}>
+    <button class="dr-pl" on:click={() => navigateTo('library', null, 'liked')}>
       <span class="dr-pl-name">♥ Liked Songs</span>
       <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{$liked.length}</span>
     </button>
-    <button class="dr-pl" on:click={() => navigateTo('library')}>
+    <button class="dr-pl" on:click={() => navigateTo('library', null, 'offline')}>
       <span class="dr-pl-name">↓ Offline Downloads</span>
       <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{Object.keys($downloads || {}).length}</span>
     </button>

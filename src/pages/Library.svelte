@@ -4,7 +4,7 @@
   import {
     playlists, liked, downloads, toggleLike, createPlaylist,
     deletePlaylist, renamePlaylist, togglePinPlaylist, addSongToPlaylist, removeSongFromPlaylist,
-    downloadTrack, removeDownload, playDownload, showToast, currentView, navigateTo
+    downloadTrack, removeDownload, playDownload, showToast, currentView, navigateTo, navigateBack
   } from '$lib/stores/app.js';
   import { playNow, addToQueue } from '$lib/stores/player.js';
   import SongRow from '../components/SongRow.svelte';
@@ -17,8 +17,16 @@
   let editingName = false;
   let renameVal = '';
 
-  $: if ($currentView.page === 'library' && $currentView.type === 'playlist' && $currentView.id) {
-    openPLId = $currentView.id;
+  $: if ($currentView.page === 'library') {
+    if ($currentView.type === 'playlist' && $currentView.id) {
+      openPLId = $currentView.id;
+      tab = 'playlists';
+    } else {
+      openPLId = null;
+      tab = ($currentView.type === 'liked' || $currentView.type === 'offline')
+        ? $currentView.type
+        : 'playlists';
+    }
   }
 
   $: openPL = $playlists.find(p => p.id === openPLId);
@@ -58,7 +66,7 @@
 {#if openPL}
   <div style="height:100%;display:flex;flex-direction:column;overflow:hidden" in:fly={{ x:28, duration:280 }}>
     <header class="hdr">
-      <button class="ctrl-btn" on:click={() => { openPLId=null; editingName=false; filterQuery=''; }}>
+      <button class="ctrl-btn" on:click={() => { editingName=false; filterQuery=''; navigateBack(); }} aria-label="Back">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
       </button>
       <div style="flex:1;min-width:0">
@@ -141,9 +149,9 @@
 
     <div style="padding:10px 14px;flex-shrink:0">
       <div class="pills">
-        <button class="pill" class:on={tab==='playlists'} on:click={() => tab='playlists'}>Playlists</button>
-        <button class="pill" class:on={tab==='liked'} on:click={() => tab='liked'}>Liked {$liked.length?`(${$liked.length})`:''}</button>
-        <button class="pill" class:on={tab==='offline'} on:click={() => tab='offline'}>Offline {dlList.length?`(${dlList.length})`:''}</button>
+        <button class="pill" class:on={tab==='playlists'} on:click={() => navigateTo('library')}>Playlists</button>
+        <button class="pill" class:on={tab==='liked'} on:click={() => navigateTo('library', null, 'liked')}>Liked {$liked.length?`(${$liked.length})`:''}</button>
+        <button class="pill" class:on={tab==='offline'} on:click={() => navigateTo('library', null, 'offline')}>Offline {dlList.length?`(${dlList.length})`:''}</button>
       </div>
     </div>
 
@@ -173,7 +181,7 @@
         {:else}
           {#each $playlists as pl, i (pl.id)}
             <div class="pl-row" in:fly={{ y:8, duration:200, easing: cubicOut, delay: i < 20 ? i*20 : 0 }}>
-              <button class="pl-main" on:click={() => openPLId=pl.id}>
+              <button class="pl-main" on:click={() => navigateTo('library', pl.id, 'playlist')}>
                 <div class="pl-cover">
                   {#if pl.songs[0]?.coverUrl}
                     <img src={pl.songs[0].coverUrl} alt="" style="width:100%;height:100%;object-fit:cover;border-radius:9px"/>

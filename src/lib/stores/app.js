@@ -37,45 +37,177 @@ if (typeof window !== 'undefined') {
   Network.addListener('networkStatusChange', s => isOnline.set(!!s.connected)).catch(() => {});
 }
 
-// ─── Navigation / Routing (with history) ──────────────────────────────────────
+// ─── Navigation / Routing (Browser History API + LIFO Stack) ───────────────────
+function normalizeView(v) {
+  if (!v || !v.page) return { page: 'home', id: null, type: null };
+  return {
+    page: String(v.page),
+    id: v.id != null && v.id !== '' ? String(v.id) : null,
+    type: v.type != null && v.type !== '' ? String(v.type) : null,
+  };
+}
+
+function sameView(a, b) {
+  const na = normalizeView(a);
+  const nb = normalizeView(b);
+  return na.page === nb.page && na.id === nb.id && na.type === nb.type;
+}
+
 export const currentView = writable({ page: 'home', id: null, type: null });
 export const viewHistory = writable([]);
+
+let _navStack = [{ page: 'home', id: null, type: null }];
+let _navIdx = 0;
+let _navInitialized = false;
+let _popListenerBound = false;
+let _pendingBackIdx = null;
+let _backFallbackTimer = null;
+
+function syncStoresFromStack() {
+  const cur = _navStack[_navIdx] || { page: 'home', id: null, type: null };
+  viewHistory.set(_navStack.slice(0, _navIdx));
+  currentView.set(cur);
+}
+
+function handlePopState(e) {
+  clearTimeout(_backFallbackTimer);
+  _backFallbackTimer = null;
+  _pendingBackIdx = null;
+
+  const st = e?.state;
+  if (st && st.syncy && st.view) {
+    const view = normalizeView(st.view);
+    const idx = typeof st.idx === 'number' ? st.idx : -1;
+    if (idx >= 0 && idx < _navStack.length) {
+      _navStack[idx] = view;
+      _navIdx = idx;
+    } else {
+      _navStack = [view];
+      _navIdx = 0;
+    }
+    syncStoresFromStack();
+    return;
+  }
+
+  if (_navIdx > 0) {
+    _navIdx -= 1;
+    syncStoresFromStack();
+  }
+}
+
+export function initNavigation(initialView = { page: 'home', id: null, type: null }) {
+  clearTimeout(_backFallbackTimer);
+  _backFallbackTimer = null;
+  _pendingBackIdx = null;
+
+  const boot = normalizeView(initialView);
+  _navStack = [boot];
+  _navIdx = 0;
+  _navInitialized = true;
+  syncStoresFromStack();
+
+  if (typeof window !== 'undefined') {
+    if (!_popListenerBound) {
+      window.addEventListener('popstate', handlePopState);
+      _popListenerBound = true;
+    }
+    try {
+      window.history.replaceState({ syncy: true, idx: 0, view: boot }, '');
+    } catch {}
+  }
+}
+
+if (typeof window !== 'undefined' && !_popListenerBound) {
+  window.addEventListener('popstate', handlePopState);
+  _popListenerBound = true;
+}
+
+export function canNavigateBack() {
+  const cur = get(currentView);
+  return (_pendingBackIdx !== null ? _pendingBackIdx : _navIdx) > 0 || cur.page !== 'home';
+}
 
 export const page = {
   subscribe: derived(currentView, $v => $v.page).subscribe,
   set: (p) => {
-    const cur = get(currentView);
-    if (cur.page !== p) {
-      viewHistory.update(h => [...h, cur]);
-      currentView.set({ page: p, id: null, type: null });
-    }
+    navigateTo(p, null, null);
   },
   update: (fn) => {
     const cur = get(currentView);
     const nxtPage = fn(cur.page);
-    if (cur.page !== nxtPage) {
-      viewHistory.update(h => [...h, cur]);
-      currentView.update(v => ({ ...v, page: nxtPage }));
-    }
+    navigateTo(nxtPage, null, null);
   },
 };
 
-export function navigateTo(pg, id = null, type = null) {
-  const cur = get(currentView);
-  if (cur.page !== pg || cur.id !== id || cur.type !== type) {
-    viewHistory.update(h => [...h, cur]);
-    currentView.set({ page: pg, id, type });
+export function navigateTo(pg, id = null, type = null, { replace = false } = {}) {
+  clearTimeout(_backFallbackTimer);
+  _backFallbackTimer = null;
+  _pendingBackIdx = null;
+
+  const next = normalizeView({ page: pg, id, type });
+  const cur = _navStack[_navIdx] || get(currentView);
+  if (sameView(cur, next)) return;
+
+  if (!_navInitialized && typeof window !== 'undefined') {
+    _navInitialized = true;
+    _navStack = [normalizeView(cur)];
+    _navIdx = 0;
+    try {
+      window.history.replaceState({ syncy: true, idx: 0, view: _navStack[0] }, '');
+    } catch {}
+  }
+
+  if (replace) {
+    _navStack[_navIdx] = next;
+    syncStoresFromStack();
+    if (typeof window !== 'undefined') {
+      try {
+        window.history.replaceState({ syncy: true, idx: _navIdx, view: next }, '');
+      } catch {}
+    }
+    return;
+  }
+
+  _navStack = [..._navStack.slice(0, _navIdx + 1), next];
+  _navIdx = _navStack.length - 1;
+  syncStoresFromStack();
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.history.pushState({ syncy: true, idx: _navIdx, view: next }, '');
+    } catch {}
   }
 }
 
 export function navigateBack() {
-  const h = get(viewHistory);
-  if (h.length === 0) {
-    currentView.set({ page: 'home', id: null, type: null });
-  } else {
-    const prev = h[h.length - 1];
-    viewHistory.set(h.slice(0, -1));
-    currentView.set(prev);
+  const effectiveIdx = _pendingBackIdx !== null ? _pendingBackIdx : _navIdx;
+  if (effectiveIdx > 0) {
+    const targetIdx = effectiveIdx - 1;
+    if (typeof window !== 'undefined' && window.history && typeof window.history.back === 'function') {
+      _pendingBackIdx = targetIdx;
+      clearTimeout(_backFallbackTimer);
+      _backFallbackTimer = setTimeout(() => {
+        if (_pendingBackIdx !== null) {
+          _navIdx = Math.max(0, _pendingBackIdx);
+          _pendingBackIdx = null;
+          syncStoresFromStack();
+        }
+      }, 150);
+      window.history.back();
+      return;
+    }
+    _navIdx = targetIdx;
+    syncStoresFromStack();
+    return;
+  }
+
+  const cur = normalizeView(get(currentView));
+  if (cur.page === 'library' && (cur.id || (cur.type && cur.type !== 'playlists'))) {
+    navigateTo('library', null, null);
+  } else if (cur.page === 'room') {
+    navigateTo('rooms', null, null);
+  } else if (cur.page !== 'home') {
+    navigateTo('home', null, null);
   }
 }
 
