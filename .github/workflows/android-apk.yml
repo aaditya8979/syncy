@@ -21,6 +21,9 @@ on:
       - "capacitor.config.json"
       - ".github/workflows/android-apk.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build-android-apk:
     runs-on: ubuntu-latest
@@ -100,11 +103,20 @@ jobs:
       - name: Rename and stage APK artifact
         run: |
           mkdir -p release-apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/Syncy-Android.apk"
           cp android/app/build/outputs/apk/debug/app-debug.apk "release-apk/Syncy-Android-${GITHUB_SHA::7}.apk"
 
       - name: Upload Syncy Android APK
         uses: actions/upload-artifact@v4
         with:
           name: Syncy-Android-APK
-          path: release-apk/*.apk
+          path: release-apk/Syncy-Android-*.apk
           retention-days: 30
+
+      - name: Publish direct downloadable APK release (no zip)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Syncy Android APK (Latest)" --notes "Direct Android APK download — no zip required. Tap Syncy-Android.apk below to download and install directly on Android." --latest
+          gh release upload latest release-apk/Syncy-Android.apk --clobber
