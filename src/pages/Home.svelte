@@ -3,10 +3,12 @@
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import WaveCanvas from '../components/WaveCanvas.svelte';
-  import { user, page, playlists, liked, showToast, navigateTo } from '$lib/stores/app.js';
-  import { queue, playing, currentSong, playNow, addToQueue } from '$lib/stores/player.js';
+  import SongRow from '../components/SongRow.svelte';
+  import { user, page, playlists, liked, recentPlayed, isOnline, showToast, navigateTo } from '$lib/stores/app.js';
+  import { queue, qIdx, playing, playNow, playSong, addToQueue } from '$lib/stores/player.js';
   import { signOut } from '$lib/services/supabase.js';
-  import { fetchHomeModules } from '$lib/services/musicApi.js';
+  import { logoutEverywhere } from '$lib/services/faceAuth.js';
+  import { fetchHomeModules, getCollection } from '$lib/services/musicApi.js';
 
   const hour = new Date().getHours();
   const greet = hour < 5 ? 'Late night' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -15,44 +17,94 @@
   $: name    = rawName.length > 14 ? rawName.slice(0,13)+'…' : rawName;
   $: initial = rawName.charAt(0).toUpperCase();
 
-  let mounted = false, filter = 'all', homeLoading = true;
-  let charts = [], featuredPlaylists = [], newReleases = [], trending = [], trendingAlbums = [], trendingStations = [];
+  let mounted = false, mood = 'all', homeLoading = true, offlineCached = false;
+  let moods = [
+    { id: 'all', label: 'All' },
+    { id: 'hindi', label: 'Hindi Hits' },
+    { id: 'punjabi', label: 'Punjabi' },
+    { id: 'chill', label: 'Late Night' },
+    { id: 'party', label: 'Party' },
+    { id: 'workout', label: 'Workout' },
+    { id: 'indie', label: 'Indie Gems' },
+    { id: 'retro', label: 'Retro Gold' },
+    { id: 'devotional', label: 'Devotional' },
+  ];
+  let editorialBanner = null;
+  let charts = [], featuredPlaylists = [], newReleases = [], trending = [], trendingAlbums = [], artists = [];
+  let cacheMeta = null;
 
-  $: quickItems = $liked.slice(0, 4);
-  $: featCard   = featuredPlaylists[0] ?? null;
-  $: horizItems = featuredPlaylists.slice(1);
+  $: quickItems = ($recentPlayed.length > 0 ? $recentPlayed : $liked).slice(0, 4);
+  $: featCard   = editorialBanner || featuredPlaylists[0] || null;
+  $: horizItems = featuredPlaylists.filter(p => p.id !== featCard?.id);
 
-  onMount(async () => {
-    setTimeout(() => mounted = true, 80);
-    // Safety timeout — homeLoading never stays true beyond 6 s
-    const safetyTimer = setTimeout(() => { homeLoading = false; }, 6000);
+  async function loadHome(selectedMood = 'all') {
+    homeLoading = true;
+    const safetyTimer = setTimeout(() => { homeLoading = false; }, 7000);
     try {
-      const d = await fetchHomeModules();
+      const d = await fetchHomeModules(selectedMood);
+      if (d.moods?.length) moods = d.moods;
+      editorialBanner   = d.editorialBanner;
       charts            = d.charts ?? [];
-      featuredPlaylists = d.featuredPlaylists;
+      featuredPlaylists = d.featuredPlaylists ?? [];
       newReleases       = d.newReleases ?? [];
       trending          = d.trending ?? [];
       trendingAlbums    = d.trendingAlbums ?? [];
-      trendingStations  = d.trendingStations;
+      artists           = d.artists ?? [];
+      cacheMeta         = d.cacheMeta;
+      offlineCached     = !!d.offlineCached;
     } catch {}
     finally { homeLoading = false; clearTimeout(safetyTimer); }
+  }
+
+  onMount(() => {
+    setTimeout(() => mounted = true, 60);
+    loadHome('all');
   });
 
-  async function doSignOut() { await signOut(); user.set(null); }
+  async function doSignOut() { await logoutEverywhere(); user.set(null); }
 
-  function setFilter(f) {
-    filter = f;
-    if (f === 'podcasts') showToast('Podcasts coming soon');
+  function selectMood(m) {
+    if (mood === m) return;
+    mood = m;
+    loadHome(m);
   }
 
   function playItem(item) {
     if (item.url) { playNow(item); page.set('player'); }
-    else { showToast(`Loading "${item.title}"…`); page.set('search'); }
+    else if (item.id && (item.collectionType || item.type === 'playlist' || item.type === 'album')) {
+      navigateTo('collection', item.id, item.collectionType || (item.type === 'album' ? 'albums' : 'playlists'));
+    } else {
+      showToast(`Opening search for "${item.title}"…`);
+      page.set('search');
+    }
   }
 
-  function queueItem(item) {
-    if (item.url) { addToQueue(item); showToast(`"${item.title}" added to queue`); }
-    else showToast('No direct stream — searching…');
+  async function playCollectionNow(item) {
+    if (item.url && item.type === 'song') {
+      playNow(item); page.set('player'); return;
+    }
+    const cType = item.collectionType || (item.type === 'album' ? 'albums' : 'playlists');
+    const col = await getCollection(cType, item.id);
+    if (col?.songs?.length) {
+      queue.set(col.songs);
+      qIdx.set(0);
+      playSong(col.songs[0]);
+      page.set('player');
+    } else {
+      navigateTo('collection', item.id, cType);
+    }
+  }
+
+  async function queueItem(item) {
+    if (item.url) { addToQueue(item); showToast(`"${item.title}" added to queue`); return; }
+    const cType = item.collectionType || (item.type === 'album' ? 'albums' : 'playlists');
+    const col = await getCollection(cType, item.id);
+    if (col?.songs?.length) {
+      col.songs.forEach(s => addToQueue(s));
+      showToast(`Queued ${col.songs.length} tracks from "${item.title}"`);
+    } else {
+      showToast('No direct stream available');
+    }
   }
 </script>
 
@@ -66,11 +118,26 @@
       <span class="wordmark">YNCY</span>
     </div>
     <div class="hdr-sep"></div>
+    {#if !$isOnline}
+      <div class="sync-pill offline" title="Offline — saved downloads remain playable">
+        <span class="sync-dot"></span>
+        OFFLINE
+      </div>
+    {:else if cacheMeta?.cachedSongs > 0}
+      <div class="sync-pill" class:offline={offlineCached} title="Synced Syncy Catalog Cache">
+        <span class="sync-dot"></span>
+        {offlineCached ? 'CACHE' : `${cacheMeta.cachedSongs} SYNCED`}
+      </div>
+    {/if}
     {#if $playing}
       <div class="live-chip" in:fly={{ x:10, duration:200 }}>
         <div class="live-dot"></div>LIVE
       </div>
     {/if}
+    <button class="chip" style="padding:4px 9px;font-size:11px" title="Syncy Wrapped" on:click={() => navigateTo('wrapped')}>✦ Wrapped</button>
+    <button class="ibtn" style="width:32px;height:32px" title="Audio & Profile Settings" on:click={() => navigateTo('settings')}>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
     <button class="avatar-btn" title="Sign out" on:click={doSignOut}>
       <div class="avatar">{initial}</div>
       <div class="avatar-tooltip">Sign out</div>
@@ -78,7 +145,6 @@
   </header>
 
   <div class="h-scroll">
-
     {#if mounted}
       <div class="hero" in:fly={{ y:20, duration:460, easing:cubicOut, delay:60 }}>
         <div class="hero-greet">{greet}</div>
@@ -86,69 +152,56 @@
       </div>
     {/if}
 
-    <!-- Filter pills -->
+    <!-- Curated Mood Pills -->
     {#if mounted}
       <div class="filter-pills" in:fly={{ y:10, duration:340, easing:cubicOut, delay:100 }}>
-        {#each [['all','All'],['music','Music'],['podcasts','Podcasts']] as [val,lbl]}
-          <button class="fpill" class:on={filter===val} on:click={() => setFilter(val)}>{lbl}</button>
+        {#each moods as m (m.id)}
+          <button class="fpill" class:on={mood===m.id} on:click={() => selectMood(m.id)}>{m.label}</button>
         {/each}
       </div>
     {/if}
 
-    <!-- Quick resume 2-col grid -->
+    <!-- Jump Back In / Quick Resume 2-col grid -->
     {#if quickItems.length > 0 && mounted}
-      <div class="qr-grid" in:fly={{ y:12, duration:360, easing:cubicOut, delay:140 }}>
-        {#each quickItems as song}
-          <button class="qr-card" on:click={() => playItem(song)}>
-            {#if song.coverUrl}
-              <img src={song.coverUrl} alt="" class="qr-art" />
-            {:else}
-              <div class="qr-art qr-art-fb"></div>
-            {/if}
-            <div class="qr-text">
-              <div class="qr-title">{song.title}</div>
-              <div class="qr-artist">{song.artist}</div>
-            </div>
-          </button>
-        {/each}
-      </div>
-    {/if}
-
-    <!-- Charts row -->
-    {#if homeLoading}
-      <div class="skel" style="height:140px;border-radius:18px;margin-bottom:22px"></div>
-    {:else if charts.length > 0}
-      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:170 }}>
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:130 }}>
         <div class="sec-hdr">
-          <span class="sec-label">CHARTS</span>
+          <span class="sec-label">{$recentPlayed.length > 0 ? 'JUMP BACK IN' : 'QUICK FAVORITES'}</span>
         </div>
-        <div class="h-row">
-          {#each charts as chart}
-            <button class="h-card" on:click={() => navigateTo('collection', chart.id, 'playlists')}>
-              <div class="h-art">{#if chart.coverUrl}<img src={chart.coverUrl} alt="" />{/if}</div>
-              <div class="h-card-title">{chart.title}</div>
-              <div class="h-card-sub">{chart.subtitle || 'JioSaavn'}</div>
+        <div class="qr-grid">
+          {#each quickItems as song (song.id)}
+            <button class="qr-card" on:click={() => playItem(song)}>
+              {#if song.coverUrl}
+                <img src={song.coverUrl} alt="" class="qr-art" />
+              {:else}
+                <div class="qr-art qr-art-fb"></div>
+              {/if}
+              <div class="qr-text">
+                <div class="qr-title">{song.title}</div>
+                <div class="qr-artist">{song.artist}</div>
+              </div>
             </button>
           {/each}
         </div>
       </div>
     {/if}
 
-    <!-- "Picked for you" feature card -->
-    {#if !homeLoading && featCard}
-      <div class="feat-card" in:fly={{ y:12, duration:360, easing:cubicOut, delay:200 }}>
+    <!-- Editorial Feature Card -->
+    {#if homeLoading}
+      <div class="skel" style="height:150px;border-radius:18px;margin-bottom:22px"></div>
+    {:else if featCard}
+      <div class="feat-card" in:fly={{ y:12, duration:360, easing:cubicOut, delay:160 }}>
         {#if featCard.coverUrl}
           <div class="feat-img-bg" style="background-image:url({featCard.coverUrl})"></div>
         {/if}
         <div class="feat-overlay"></div>
         <div class="feat-body">
-          <div class="feat-eye">PICKED FOR YOU</div>
+          <div class="feat-eye">SYNCY EDITORIAL · {mood === 'all' ? 'FEATURED' : mood.toUpperCase()}</div>
           <div class="feat-title">{featCard.title}</div>
-          <div class="feat-sub">{featCard.subtitle || (featCard.songCount>0 ? `${featCard.songCount} songs` : '')}</div>
+          <div class="feat-sub">{featCard.subtitle || (featCard.songCount>0 ? `${featCard.songCount} curated tracks` : 'Curated mix ready anytime')}</div>
           <div class="feat-actions">
-            <button class="btn-primary" style="padding:9px 20px;font-size:12.5px;gap:6px" on:click={() => navigateTo('collection', featCard.id, 'playlists')}>
+            <button class="btn-primary" style="padding:9px 20px;font-size:12.5px;gap:6px" on:click={() => playCollectionNow(featCard)}>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
-              Open
+              Play Mix
             </button>
             <button class="btn-ghost" style="padding:9px 16px;font-size:12.5px" on:click={() => queueItem(featCard)}>+ Queue</button>
           </div>
@@ -159,22 +212,89 @@
       </div>
     {/if}
 
-    <!-- New Releases (Album cards) -->
+    <!-- Curated Playlists -->
+    {#if !homeLoading && horizItems.length > 0}
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:190 }}>
+        <div class="sec-hdr">
+          <span class="sec-label">CURATED PLAYLISTS</span>
+          <button class="sec-link" on:click={() => page.set('search')}>Explore →</button>
+        </div>
+        <div class="h-row">
+          {#each horizItems as item (item.id)}
+            <button class="h-card" on:click={() => navigateTo('collection', item.id, 'playlists')}>
+              <div class="h-art">{#if item.coverUrl}<img src={item.coverUrl} alt="" loading="lazy" />{/if}</div>
+              <div class="h-card-title">{item.title}</div>
+              <div class="h-card-sub">{item.subtitle || `${item.songCount || ''} tracks`}</div>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Spotlight Artists (circular) -->
+    {#if !homeLoading && artists.length > 0}
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:210 }}>
+        <div class="sec-hdr"><span class="sec-label">SPOTLIGHT ARTISTS</span></div>
+        <div class="h-row">
+          {#each artists as ar (ar.id)}
+            <button class="st-card" on:click={() => navigateTo('artist', ar.id)}>
+              <div class="st-art">{#if ar.coverUrl}<img src={ar.coverUrl} alt="" loading="lazy" />{/if}</div>
+              <div class="st-title">{ar.name}</div>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Trending Tracks (instant SongRows) -->
+    {#if !homeLoading && trending.length > 0}
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:230 }}>
+        <div class="sec-hdr">
+          <span class="sec-label">TRENDING NOW</span>
+          <button class="sec-link" on:click={() => {
+            queue.set(trending.slice(0, 20)); qIdx.set(0); playSong(trending[0]); page.set('player');
+          }}>Play All →</button>
+        </div>
+        <div class="trend-list">
+          {#each trending.slice(0, 8) as song, i (song.id)}
+            <SongRow {song} index={i + 1} />
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <!-- Charts -->
+    {#if !homeLoading && charts.length > 0}
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:250 }}>
+        <div class="sec-hdr"><span class="sec-label">TOP CHARTS</span></div>
+        <div class="h-row">
+          {#each charts as chart (chart.id)}
+            <button class="h-card" on:click={() => navigateTo('collection', chart.id, 'playlists')}>
+              <div class="h-art">{#if chart.coverUrl}<img src={chart.coverUrl} alt="" loading="lazy" />{/if}</div>
+              <div class="h-card-title">{chart.title}</div>
+              <div class="h-card-sub">{chart.subtitle || 'Syncy Charts'}</div>
+            </button>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <!-- New Releases -->
     {#if homeLoading}
       <div class="sec-hdr"><div class="skel" style="width:100px;height:12px;border-radius:4px"></div></div>
       <div class="h-row" style="margin-bottom:22px">
         {#each [1,2,3,4] as _}<div class="skel" style="flex-shrink:0;width:130px;height:158px;border-radius:12px;scroll-snap-align:start"></div>{/each}
       </div>
     {:else if newReleases.length > 0}
-      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:230 }}>
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:270 }}>
         <div class="sec-hdr">
           <span class="sec-label">NEW RELEASES</span>
           <button class="sec-link" on:click={() => page.set('search')}>See all →</button>
         </div>
         <div class="h-row">
-          {#each newReleases as album}
+          {#each newReleases as album (album.id)}
             <button class="h-card" on:click={() => navigateTo('collection', album.id, 'albums')}>
-              <div class="h-art">{#if album.coverUrl}<img src={album.coverUrl} alt="" />{/if}</div>
+              <div class="h-art">{#if album.coverUrl}<img src={album.coverUrl} alt="" loading="lazy" />{/if}</div>
               <div class="h-card-title">{album.title}</div>
               <div class="h-card-sub">{album.artist}{#if album.year} · {album.year}{/if}</div>
             </button>
@@ -183,52 +303,15 @@
       </div>
     {/if}
 
-    <!-- Trending Albums (real album collections) -->
     {#if !homeLoading && trendingAlbums.length > 0}
-      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:250 }}>
-        <div class="sec-hdr">
-          <span class="sec-label">TRENDING ALBUMS</span>
-        </div>
+      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:280 }}>
+        <div class="sec-hdr"><span class="sec-label">TRENDING ALBUMS</span></div>
         <div class="h-row">
-          {#each trendingAlbums as album}
+          {#each trendingAlbums as album (album.id)}
             <button class="h-card" on:click={() => navigateTo('collection', album.id, 'albums')}>
-              <div class="h-art">{#if album.coverUrl}<img src={album.coverUrl} alt="" />{/if}</div>
+              <div class="h-art">{#if album.coverUrl}<img src={album.coverUrl} alt="" loading="lazy" />{/if}</div>
               <div class="h-card-title">{album.title}</div>
               <div class="h-card-sub">{album.artist || album.year}</div>
-            </button>
-          {/each}
-        </div>
-      </div>
-    {/if}
-
-    <!-- Trending playlist row -->
-    {#if !homeLoading && horizItems.length > 0}
-      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:260 }}>
-        <div class="sec-hdr">
-          <span class="sec-label">TRENDING PLAYLISTS</span>
-          <button class="sec-link" on:click={() => page.set('search')}>See all →</button>
-        </div>
-        <div class="h-row">
-          {#each horizItems as item}
-            <button class="h-card" on:click={() => navigateTo('collection', item.id, 'playlists')}>
-              <div class="h-art">{#if item.coverUrl}<img src={item.coverUrl} alt="" />{/if}</div>
-              <div class="h-card-title">{item.title}</div>
-              <div class="h-card-sub">{item.subtitle}</div>
-            </button>
-          {/each}
-        </div>
-      </div>
-    {/if}
-
-    <!-- Radio stations (circular) -->
-    {#if !homeLoading && trendingStations.length > 0}
-      <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:260 }}>
-        <div class="sec-hdr"><span class="sec-label">RADIO STATIONS</span></div>
-        <div class="h-row">
-          {#each trendingStations as st}
-            <button class="st-card" on:click={() => showToast(`${st.title} — coming soon`)}>
-              <div class="st-art">{#if st.coverUrl}<img src={st.coverUrl} alt="" />{/if}</div>
-              <div class="st-title">{st.title}</div>
             </button>
           {/each}
         </div>
@@ -243,7 +326,7 @@
           <button class="sec-link" on:click={() => page.set('library')}>See all →</button>
         </div>
         <div class="h-row">
-          {#each $playlists.slice(0,6) as pl}
+          {#each $playlists.slice(0,6) as pl (pl.id)}
             <button class="h-card" on:click={() => page.set('library')}>
               <div class="h-art">{#if pl.songs[0]?.coverUrl}<img src={pl.songs[0].coverUrl} alt="" />{/if}</div>
               <div class="h-card-title">{pl.name}</div>
@@ -254,7 +337,7 @@
       </div>
     {:else if mounted && $playlists.length === 0 && $liked.length === 0 && !homeLoading}
       <div class="start-hint" in:fade={{ duration:300, delay:350 }}>
-        <div class="hint-text">Start by searching for songs you love</div>
+        <div class="hint-text">Start by searching or playing any curated mix above</div>
         <button class="btn-primary" style="margin-top:12px" on:click={() => page.set('search')}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
@@ -301,6 +384,9 @@
   .h-logo-mark { width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--a4),var(--r3));display:flex;align-items:center;justify-content:center;font-family:var(--fn);font-size:15px;font-weight:800;color:#fff;box-shadow:0 2px 12px rgba(245,158,11,.35);flex-shrink:0; }
   .wordmark { font-family:var(--fn);font-size:18px;font-weight:800;letter-spacing:.18em;color:var(--t1);padding-left:2px; }
   .hdr-sep { flex:1; }
+  .sync-pill { display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:100px;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.22);font-family:var(--fm);font-size:9px;color:var(--g);letter-spacing:.08em; }
+  .sync-pill.offline { background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.3);color:var(--a5); }
+  .sync-dot { width:5px;height:5px;border-radius:50%;background:currentColor; }
   .avatar-btn { position:relative;background:none;border:none;cursor:pointer;padding:0;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center; }
   .avatar { width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,var(--a3),var(--r3));display:flex;align-items:center;justify-content:center;font-family:var(--fn);font-size:13px;font-weight:800;color:#fff;border:1.5px solid rgba(245,158,11,.2);transition:box-shadow .15s; }
   .avatar-btn:hover .avatar { box-shadow:0 0 0 2px var(--a4); }
@@ -313,13 +399,13 @@
   .hero-greet { font-size:13px;color:var(--t3);margin-bottom:3px; }
   .hero-name { font-family:var(--fn);font-size:34px;font-weight:800;line-height:1;letter-spacing:-.01em;background:linear-gradient(135deg,var(--t1) 50%,var(--a5) 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text; }
 
-  .filter-pills { display:flex;gap:8px;margin-bottom:18px;overflow-x:auto; }
+  .filter-pills { display:flex;gap:8px;margin-bottom:18px;overflow-x:auto;scrollbar-width:none; }
   .filter-pills::-webkit-scrollbar { display:none; }
-  .fpill { padding:7px 18px;border-radius:100px;font-size:13px;font-weight:600;border:none;cursor:pointer;background:var(--su2);color:var(--t2);transition:all .15s;white-space:nowrap;min-height:36px;flex-shrink:0; }
-  .fpill.on { background:var(--t1);color:var(--bg0); }
+  .fpill { padding:7px 16px;border-radius:100px;font-size:12.5px;font-weight:600;border:1px solid var(--brd);cursor:pointer;background:var(--su2);color:var(--t2);transition:all .15s;white-space:nowrap;min-height:34px;flex-shrink:0; }
+  .fpill.on { background:var(--t1);color:var(--bg0);border-color:var(--t1); }
   .fpill:active { transform:scale(.94); }
 
-  .qr-grid { display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:20px; }
+  .qr-grid { display:grid;grid-template-columns:1fr 1fr;gap:8px; }
   .qr-card { display:flex;align-items:center;background:rgba(20,20,40,.9);border-radius:8px;overflow:hidden;cursor:pointer;border:none;text-align:left;min-height:56px;transition:background .1s; }
   .qr-card:hover { background:var(--su2); }
   .qr-card:active { transform:scale(.97); }
@@ -329,20 +415,22 @@
   .qr-title { font-size:12px;font-weight:600;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
   .qr-artist { font-size:10.5px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px; }
 
-  .feat-card { position:relative;border-radius:18px;overflow:hidden;margin-bottom:22px;min-height:140px;display:flex;align-items:flex-end; }
-  .feat-img-bg { position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(20px) brightness(.45);transform:scale(1.1); }
-  .feat-overlay { position:absolute;inset:0;background:linear-gradient(120deg,rgba(0,0,0,.85) 0%,rgba(0,0,0,.15) 100%); }
-  .feat-body { position:relative;z-index:2;padding:16px 18px;flex:1; }
+  .feat-card { position:relative;border-radius:18px;overflow:hidden;margin-bottom:22px;min-height:146px;display:flex;align-items:flex-end;border:1px solid var(--br2); }
+  .feat-img-bg { position:absolute;inset:0;background-size:cover;background-position:center;filter:blur(22px) brightness(.42);transform:scale(1.12); }
+  .feat-overlay { position:absolute;inset:0;background:linear-gradient(120deg,rgba(6,6,14,.92) 0%,rgba(6,6,14,.25) 100%); }
+  .feat-body { position:relative;z-index:2;padding:16px 18px;flex:1;max-width:72%; }
   .feat-eye { font-family:var(--fm);font-size:9px;color:var(--a5);letter-spacing:.16em;margin-bottom:6px; }
   .feat-title { font-family:var(--fn);font-size:20px;font-weight:800;color:#fff;line-height:1.2;margin-bottom:4px; }
-  .feat-sub { font-size:12px;color:rgba(255,255,255,.5);margin-bottom:14px; }
+  .feat-sub { font-size:12px;color:rgba(255,255,255,.55);margin-bottom:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
   .feat-actions { display:flex;gap:8px;align-items:center; }
-  .feat-art { position:absolute;right:-10px;bottom:-10px;width:110px;height:110px;object-fit:cover;border-radius:14px;box-shadow:-8px 8px 24px rgba(0,0,0,.5);transform:rotate(-4deg);z-index:1;opacity:.75; }
+  .feat-art { position:absolute;right:10px;bottom:-8px;width:108px;height:108px;object-fit:cover;border-radius:14px;box-shadow:-8px 8px 24px rgba(0,0,0,.6);transform:rotate(-4deg);z-index:1;opacity:.88; }
+
+  .trend-list { background:rgba(12,12,24,.65);border:1px solid var(--brd);border-radius:16px;padding:6px; }
 
   .section { margin-bottom:22px; }
   .sec-hdr { display:flex;align-items:center;justify-content:space-between;margin-bottom:10px; }
   .sec-label { font-family:var(--fm);font-size:10px;color:var(--t3);letter-spacing:.14em; }
-  .sec-link { background:none;border:none;cursor:pointer;color:var(--a5);font-size:12px;font-weight:600;min-height:44px;display:flex;align-items:center; }
+  .sec-link { background:none;border:none;cursor:pointer;color:var(--a5);font-size:12px;font-weight:600;min-height:36px;display:flex;align-items:center; }
 
   .h-row { display:flex;gap:12px;overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;padding-bottom:8px;scrollbar-width:none; }
   .h-row::-webkit-scrollbar { display:none; }
