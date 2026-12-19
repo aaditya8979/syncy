@@ -4,25 +4,30 @@
   import { cubicOut } from 'svelte/easing';
   import { getArtistDetails } from '$lib/services/musicApi.js';
   import { page, showToast, navigateTo, navigateBack } from '$lib/stores/app.js';
-  import { queue, qIdx, playing, playNow, addToQueue, playSong } from '$lib/stores/player.js';
+  import { queue, qIdx, playing, playNow, addToQueue, playSong, startRadio } from '$lib/stores/player.js';
+  import { extractCoverColor, DEFAULT_THEME } from '$lib/utils/colorExtract.js';
   import SongRow from '../components/SongRow.svelte';
 
   export let artistId;
 
   let artist = null;
   let loading = true;
+  let heroTheme = DEFAULT_THEME;
+  let scrolled = false;
 
   onMount(async () => {
-    loading = true;
-    artist = await getArtistDetails(artistId);
-    loading = false;
+    await loadArtist(artistId);
   });
 
   $: if (artistId) { loadArtist(artistId); }
   async function loadArtist(id) {
     loading = true;
+    heroTheme = DEFAULT_THEME;
     artist = await getArtistDetails(id);
     loading = false;
+    if (artist?.coverUrl) {
+      heroTheme = await extractCoverColor(artist.coverUrl);
+    }
   }
 
   function playAll() {
@@ -51,7 +56,7 @@
   };
 </script>
 
-<div class="artist-page">
+<div class="artist-page" on:scroll={e => (scrolled = e.currentTarget.scrollTop > 140)}>
   {#if loading}
     <div class="artist-loading">
       <span class="spinner" style="width:28px;height:28px"></span>
@@ -59,8 +64,15 @@
   {:else if !artist}
     <div class="artist-loading" style="color:var(--t3)">Artist not found</div>
   {:else}
+    {#if scrolled}
+      <div style="position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(10,10,20,0.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,0.08)">
+        <button class="ibtn" on:click={navigateBack} aria-label="Back">←</button>
+        <div style="flex:1;min-width:0;font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{artist.name}</div>
+        <button class="play-btn" style="padding:6px 14px;font-size:12px" on:click={playAll}>Play</button>
+      </div>
+    {/if}
     <!-- Cinematic Header -->
-    <div class="artist-hero" in:fade={{ duration: 400 }}>
+    <div class="artist-hero" style="background:{heroTheme.gradient}" in:fade={{ duration: 400 }}>
       {#if artist.coverUrl}
         <img src={artist.coverUrl} alt="" class="hero-bg-img" />
       {/if}
@@ -114,7 +126,7 @@
     {#if artist.songs?.length > 0}
       <div class="songs-section" in:fly={{ y: 10, duration: 300, delay: 200 }}>
         <h3 class="section-title">Popular</h3>
-        {#each artist.songs.slice(0, 20) as song, i (song.id)}
+        {#each artist.songs.slice(0, 35) as song, i (song.id)}
           <div in:fly={{ y: 8, duration: 200, easing: cubicOut, delay: i < 15 ? i * 20 : 0 }}>
             <SongRow {song} index={i + 1} />
           </div>
@@ -153,10 +165,10 @@
   .artist-loading { display:flex;align-items:center;justify-content:center;height:300px; }
 
   /* Cinematic Hero */
-  .artist-hero { position:relative;height:340px;overflow:hidden; }
+  .artist-hero { position:relative;height:320px;overflow:hidden; }
   .hero-bg-img {
-    position:absolute;inset:0;width:100%;height:100%;object-fit:cover;
-    filter:brightness(.6);
+    position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 22%;
+    filter:brightness(.65);
   }
   .hero-gradient {
     position:absolute;inset:0;
