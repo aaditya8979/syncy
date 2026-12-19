@@ -4,6 +4,7 @@
   import { getCollection } from '$lib/services/musicApi.js';
   import { page, showToast, shareItem, downloadTrack, navigateBack } from '$lib/stores/app.js';
   import { queue, qIdx, playSong } from '$lib/stores/player.js';
+  import { extractCoverColor, DEFAULT_THEME } from '$lib/utils/colorExtract.js';
   import SongRow from '../components/SongRow.svelte';
 
   export let collectionId;
@@ -12,6 +13,8 @@
   let collection = null;
   let loading = true;
   let visibleCount = 30; // pagination batch size
+  let heroTheme = DEFAULT_THEME;
+  let scrolled = false;
 
   onMount(() => loadCollection(collectionId, collectionType));
 
@@ -20,8 +23,12 @@
   async function loadCollection(id, type) {
     loading = true;
     visibleCount = 50;
+    heroTheme = DEFAULT_THEME;
     collection = await getCollection(type, id);
     loading = false;
+    if (collection?.coverUrl) {
+      heroTheme = await extractCoverColor(collection.coverUrl);
+    }
   }
 
   $: visibleSongs = collection?.songs?.slice(0, visibleCount) ?? [];
@@ -68,7 +75,7 @@
   };
 </script>
 
-<div class="coll-page">
+<div class="coll-page" on:scroll={e => (scrolled = e.currentTarget.scrollTop > 120)}>
   {#if loading}
     <div class="coll-loading">
       <span class="spinner" style="width:28px;height:28px"></span>
@@ -76,7 +83,14 @@
   {:else if !collection}
     <div class="coll-loading" style="color:var(--t3)">Collection not found</div>
   {:else}
-    <div class="coll-header" in:fade={{ duration: 300 }}>
+    {#if scrolled}
+      <div style="position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(10,10,20,0.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,0.08)">
+        <button class="ibtn" on:click={navigateBack} aria-label="Back">←</button>
+        <div style="flex:1;min-width:0;font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{collection.title}</div>
+        <button class="play-all-btn" style="padding:6px 14px;font-size:12px" on:click={playAll}>Play</button>
+      </div>
+    {/if}
+    <div class="coll-header" style="background:{heroTheme.gradient}" in:fade={{ duration: 300 }}>
       <button class="back-btn" on:click={navigateBack}>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
       </button>
