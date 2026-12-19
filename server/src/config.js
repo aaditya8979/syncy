@@ -19,7 +19,7 @@ export const config = {
 
   saavnMirrors: (
     process.env.SAAVN_MIRRORS ||
-    'https://saavn.sumit.co/api,https://jiosaavn-api-privatecvc2.vercel.app'
+    'https://jiosaavn-api-privatecvc2.vercel.app,https://saavn.sumit.co/api'
   )
     .split(',')
     .map(s => s.trim().replace(/\/+$/, ''))

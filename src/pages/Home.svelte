@@ -419,7 +419,7 @@
   .h-logo-mark { width:30px;height:30px;border-radius:8px;background:linear-gradient(135deg,var(--a4),var(--r3));display:flex;align-items:center;justify-content:center;font-family:var(--fn);font-size:15px;font-weight:800;color:#fff;box-shadow:0 2px 12px rgba(245,158,11,.35);flex-shrink:0; }
   .wordmark { font-family:var(--fn);font-size:18px;font-weight:800;letter-spacing:.18em;color:var(--t1);padding-left:2px; }
   .hdr-sep { flex:1; }
-  .sync-pill { display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:100px;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.22);font-family:var(--fm);font-size:9px;color:var(--g);letter-spacing:.08em; }
+  .sync-pill { display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:100px;background:rgba(16,185,129,.1);border:1px solid rgba(16,185,129,.22);font-family:var(--fm);font-size:9px;color:var(--g);letter-spacing:.06em;white-space:nowrap;flex-shrink:0; }
   .sync-pill.offline { background:rgba(245,158,11,.12);border-color:rgba(245,158,11,.3);color:var(--a5); }
   .sync-dot { width:5px;height:5px;border-radius:50%;background:currentColor; }
   .avatar-btn { position:relative;background:none;border:none;cursor:pointer;padding:0;min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center; }
@@ -432,7 +432,7 @@
 
   .hero { padding:14px 2px 14px; }
   .hero-greet { font-size:13px;color:var(--t3);margin-bottom:3px; }
-  .hero-name { font-family:var(--fn);font-size:34px;font-weight:800;line-height:1;letter-spacing:-.01em;background:linear-gradient(135deg,var(--t1) 50%,var(--a5) 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text; }
+  .hero-name { font-family:var(--fn);font-size:clamp(24px, 7.5vw, 34px);font-weight:800;line-height:1.1;letter-spacing:-.01em;overflow-wrap:break-word;background:linear-gradient(135deg,var(--t1) 50%,var(--a5) 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;background-clip:text; }
 
   .filter-pills { display:flex;gap:8px;margin-bottom:18px;overflow-x:auto;scrollbar-width:none; }
   .filter-pills::-webkit-scrollbar { display:none; }
@@ -490,4 +490,17 @@
 
   .start-hint { background:rgba(12,12,24,.9);border:1px dashed var(--br2);border-radius:var(--r-l);padding:28px 20px;text-align:center;margin-bottom:20px; }
   .hint-text { font-size:13px;color:var(--t3);line-height:1.6; }
+
+  @media (max-width: 520px) {
+    .h-hdr { gap: 5px; padding: calc(var(--st) + 8px) 10px 8px; }
+    .wordmark { font-size: 14px; letter-spacing: .1em; }
+    .sync-pill { padding: 3px 7px; font-size: 8px; letter-spacing: .04em; max-width: 112px; overflow: hidden; text-overflow: ellipsis; }
+    .h-hdr .chip { padding: 4px 8px !important; font-size: 10.5px !important; }
+    .h-hdr .ibtn { width: 30px !important; height: 30px !important; min-width: 30px !important; min-height: 30px !important; }
+    .avatar-btn { width: 34px; min-width: 34px; min-height: 34px; flex-shrink: 0; }
+    .avatar { width: 30px; height: 30px; font-size: 12px; }
+    .feat-body { max-width: 78%; padding: 14px; }
+    .feat-title { font-size: 17px; }
+    .feat-art { width: 84px; height: 84px; right: 6px; }
+  }
 </style>

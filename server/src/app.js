@@ -9,7 +9,7 @@ import { registerAnalyticsRoutes } from './routes/analytics.js';
 import { registerConnectRoutes } from './routes/connect.js';
 import { registerRoomRoutes } from './routes/rooms.js';
 import { registerAdminRoutes } from './routes/admin.js';
-import { hydrateFromSupabase } from './db/store.js';
+import { ensureHydrated } from './db/store.js';
 
 let _appPromise = null;
 
@@ -17,7 +17,8 @@ export async function getFastifyApp() {
   if (_appPromise) return _appPromise;
 
   _appPromise = (async () => {
-    await hydrateFromSupabase();
+    // Warm SQLite from Supabase in background so live search/playback routes never stall 7s on cold start
+    ensureHydrated().catch(() => {});
     const app = Fastify({ logger: false, bodyLimit: 25 * 1024 * 1024 });
     await app.register(cors, {
       origin: config.corsOrigin === '*' ? true : config.corsOrigin.split(',').map(s => s.trim()),

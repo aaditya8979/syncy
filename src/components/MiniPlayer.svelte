@@ -155,10 +155,10 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
-  /* Controls — 44×44 touch targets */
+  /* Controls — compact crisp touch targets on mobile */
   .mp-ctrls { display: flex; align-items: center; flex-shrink: 0; }
   .mp-btn {
-    width: 44px; height: 44px; border-radius: 50%;
+    width: 38px; height: 42px; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
     background: none; border: none; cursor: pointer;
     color: var(--t2); transition: color .12s, background .12s;

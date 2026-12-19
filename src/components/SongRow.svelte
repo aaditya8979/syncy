@@ -3,16 +3,19 @@
   import { playing, currentSong, addToQueue, playNow, playNext, startRadio } from '$lib/stores/player.js';
   import { liked, playlists, showToast, addSongToPlaylist, toggleLike, page, navigateTo, downloadTrack, downloads, shareItem } from '$lib/stores/app.js';
   import { searchState } from '$lib/stores/search.js';
+  import { portal } from '$lib/utils/portal.js';
   import Icon from './Icon.svelte';
 
   export let song;
-  export let index    = null;
-  export let context  = 'default'; // 'queue' shows remove button
-  export let compact  = false;
+  export let index       = null;
+  export let context     = 'default'; // 'queue' | 'default'
+  export let compact     = false;
+  export let canMoveUp   = false;
+  export let canMoveDown = false;
 
   const D = createEventDispatcher();
-  let showPL = false;
-  let showMore = false;
+  let sheetMode = null; // null | 'options' | 'playlist'
+  let addingToPl = false;
   let pressTimer = null;
   let didLongPress = false;
   let pressing = false;
@@ -21,14 +24,19 @@
   let swipeX = 0;
   let swiping = false;
 
-  $: thumbSrc    = song?.coverUrl || song?.art || '';
-  $: active      = $currentSong?.id != null && String($currentSong.id) === String(song.id);
-  $: isPlay      = active && $playing;
-  $: isLiked     = $liked.some(s => String(s.id) === String(song.id));
+  $: thumbSrc     = song?.coverUrl || song?.art || '';
+  $: active       = $currentSong?.id != null && String($currentSong.id) === String(song.id);
+  $: isPlay       = active && $playing;
+  $: isLiked      = $liked.some(s => String(s.id) === String(song.id));
   $: isDownloaded = String(song.id) in $downloads || song.id in $downloads;
-  const fmt      = s => s > 0 ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '';
-  $: showMovieLine = !!(song?.album && song.album.trim() && song.album.trim().toLowerCase() !== String(song.title || '').trim().toLowerCase());
+  const fmt       = s => (s > 0 ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '');
+
+  function closeSheet() {
+    sheetMode = null;
+  }
+
   function openMovieAlbum() {
+    closeSheet();
     if (song.albumId) {
       navigateTo('collection', song.albumId, 'albums');
     } else if (song.album) {
@@ -37,7 +45,7 @@
     }
   }
 
-  // ── Advanced Gesture: Tap = Queue, Long Press = Play, Swipe Right = Queue ─
+  // ── Advanced Gesture: Tap = Queue/Play, Long Press = Play Now, Swipe Right = Queue ──
   function handlePointerDown(e) {
     didLongPress = false;
     pressing = true;
@@ -72,7 +80,7 @@
     }
   }
 
-  function handlePointerUp(e) {
+  function handlePointerUp() {
     clearTimeout(pressTimer);
     pressing = false;
     if (swiping) {
@@ -103,23 +111,20 @@
   }
 
   async function handleAddToPL(pid) {
-    if (showPL === 'loading') return;
-    const originalShowPL = showPL;
-    showPL = 'loading'; // prevent double-tap
-    
-    showToast('Resolving track details...');
+    if (addingToPl) return;
+    addingToPl = true;
     const success = await addSongToPlaylist(pid, song);
-    
-    showPL = false;
+    addingToPl = false;
+    closeSheet();
     if (success) {
       showToast('Added to playlist');
     } else {
-      showToast('Failed to add (might be already in playlist)');
+      showToast('Already in playlist or could not add');
     }
   }
 </script>
 
-<div class="song-row" class:active class:pressing class:pl-open={showPL || showMore} role="button" tabindex="0"
+<div class="song-row" class:active class:pressing class:pl-open={!!sheetMode} role="button" tabindex="0"
   style={swipeX > 0 ? `transform: translateX(${swipeX}px); background: rgba(245, 158, 11, 0.08);` : ''}
   on:pointerdown={handlePointerDown}
   on:pointermove={handlePointerMove}
@@ -127,9 +132,9 @@
   on:pointercancel={handlePointerLeave}
   on:pointerleave={handlePointerLeave}
   on:contextmenu|preventDefault
-  on:keydown={e => e.key==='Enter' && D('play', song)}
+  on:keydown={e => e.key === 'Enter' && D('play', song)}
 >
-  <!-- Left: index or EQ or note icon -->
+  <!-- Left index (Desktop only — hidden cleanly on mobile so titles have max room) -->
   <div class="sr-idx">
     {#if isPlay}
       <div class="eq">
@@ -140,156 +145,226 @@
     {:else if index !== null}
       <span class="sr-num">{index}</span>
     {:else}
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"
-        stroke-linecap="round" style="color:var(--t4)">
-        <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
-      </svg>
+      <Icon name="music" size={13} />
     {/if}
   </div>
 
-  <!-- Thumbnail -->
-  {#if thumbSrc}
-    <img src={thumbSrc} alt="" class="s-thumb" loading="lazy" />
-  {:else}
-    <div class="s-thumb">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-        stroke-width="1.2" stroke-linecap="round" style="color:var(--t4)">
-        <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
-      </svg>
-    </div>
-  {/if}
+  <!-- Thumbnail (+ compact playing badge overlay on mobile) -->
+  <div class="s-thumb-wrap">
+    {#if thumbSrc}
+      <img src={thumbSrc} alt="" class="s-thumb" loading="lazy" />
+    {:else}
+      <div class="s-thumb">
+        <Icon name="music" size={16} />
+      </div>
+    {/if}
+    {#if isPlay}
+      <div class="mob-playing-dot" aria-hidden="true">
+        <div class="eq">
+          <div class="eq-bar" style="--d:.42s;--delay:0s"></div>
+          <div class="eq-bar" style="--d:.38s;--delay:.07s"></div>
+          <div class="eq-bar" style="--d:.48s;--delay:.14s"></div>
+        </div>
+      </div>
+    {/if}
+  </div>
 
-  <!-- Title + artist + movie/album -->
+  <!-- Clean Title + Artist (never squished on mobile, no movie clutter in playlists) -->
   <div class="s-meta">
     <div class="s-title" class:on={active}>{song.title}</div>
     <div class="s-artist">
-      {song.artist}
+      {#if isDownloaded}
+        <span class="st-badge dl" title="Saved offline" aria-label="Saved offline">
+          <Icon name="check" size={9} />
+        </span>
+      {/if}
+      {#if isLiked}
+        <span class="st-badge fav" title="Liked" aria-label="Liked">
+          <Icon name="heart" size={10} filled={true} />
+        </span>
+      {/if}
+      <span class="s-artist-name">{song.artist}</span>
       {#if song.source}
         <span class="src-pill {song.source}">{song.source}</span>
       {/if}
     </div>
-    {#if showMovieLine}
-      <button
-        class="s-movie"
-        on:pointerdown|stopPropagation
-        on:pointerup|stopPropagation
-        on:click|stopPropagation={openMovieAlbum}
-        title="Open full Movie / Album soundtrack"
-      >
-        <Icon name="music" size={10} />
-        <span>Movie / Album: {song.album}</span>
-      </button>
-    {/if}
   </div>
 
   {#if !compact && song.duration > 0}
     <span class="s-dur">{fmt(song.duration)}</span>
   {/if}
 
-  <!-- Actions -->
+  <!-- Desktop quick actions + unified Mobile Menu button -->
   {#if !compact}
     <div class="sr-acts" on:click|stopPropagation on:pointerdown|stopPropagation on:pointerup|stopPropagation role="none">
-      {#if showPL || showMore}
-        <div style="position:fixed;inset:0;z-index:85"
-          on:click={() => { showPL=false; showMore=false; }} role="presentation" tabindex="-1" on:keydown={e => e.key==='Escape' && (showPL=false, showMore=false)}></div>
-      {/if}
-      <button class="ibtn" class:liked={isLiked} title={isLiked?'Unlike':'Like'}
+      <button class="ibtn desk-only" class:liked={isLiked} title={isLiked ? 'Unlike' : 'Like'} aria-label={isLiked ? 'Unlike' : 'Like'}
         on:click={() => { toggleLike(song); showToast(isLiked ? 'Removed from liked' : 'Added to liked'); }}>
-        <svg width="14" height="14" viewBox="0 0 24 24"
-          fill={isLiked?'currentColor':'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round">
-          <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
-        </svg>
+        <Icon name="heart" size={14} filled={isLiked} />
       </button>
 
-      <!-- Add to playlist -->
-      <div style="position:relative">
-        <button class="ibtn" title="Add to playlist" on:click={() => showPL = !showPL}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-          </svg>
-        </button>
-        {#if showPL}
-          <div class="pl-dropdown">
-            {#if showPL === 'loading'}
-              <div class="pl-empty" style="display:flex;align-items:center;gap:8px">
-                <div class="spinner" style="width:12px;height:12px;border-width:1.5px"></div>
-                Resolving...
-              </div>
-            {:else if $playlists.length === 0}
-              <div class="pl-empty">No playlists</div>
-            {:else}
-              {#each $playlists as pl (pl.id)}
-                <button class="pl-opt" on:click={() => handleAddToPL(pl.id)}>
-                  <span class="pl-opt-name">{pl.name}</span>
-                  <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{pl.songs.length}</span>
-                </button>
-              {/each}
-            {/if}
-          </div>
-        {/if}
-      </div>
+      <button class="ibtn desk-only" title="Add to playlist" aria-label="Add to playlist"
+        on:click={() => (sheetMode = 'playlist')}>
+        <Icon name="plus" size={14} />
+      </button>
 
-      <!-- Download Track -->
-      <button class="ibtn" class:downloaded={isDownloaded} title={isDownloaded ? 'Saved offline' : 'Download Offline'} on:click={() => downloadTrack(song)}>
-        {#if isDownloaded}
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color:var(--g)">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-        {:else}
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-            <polyline points="7 10 12 15 17 10"></polyline>
-            <line x1="12" y1="15" x2="12" y2="3"></line>
-          </svg>
-        {/if}
+      <button class="ibtn desk-only" class:downloaded={isDownloaded} title={isDownloaded ? 'Saved offline' : 'Download Offline'} aria-label="Download offline"
+        on:click={() => downloadTrack(song)}>
+        <Icon name="download" size={14} />
       </button>
 
       {#if context === 'queue'}
-        <button class="ibtn" title="Remove from queue" on:click={() => D('remove', song)}>
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-            <line x1="1" y1="1" x2="11" y2="11"/><line x1="11" y1="1" x2="1" y2="11"/>
-          </svg>
-        </button>
-      {:else}
-        <div style="position:relative">
-          <button class="ibtn" title="Track options" on:click={() => { showMore = !showMore; showPL = false; }}>
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor">
-              <circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>
-            </svg>
+        {#if canMoveUp}
+          <button class="ibtn desk-only" title="Move Up" aria-label="Move Up" on:click={() => D('moveup', song)}>
+            <Icon name="arrowUp" size={12} />
           </button>
-          {#if showMore}
-            <div class="pl-dropdown">
-              <button class="pl-opt" on:click={() => { showMore = false; playNow(song); page.set('player'); }}>
-                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="play" size={12} /><span>Play Now</span></span>
-              </button>
-              <button class="pl-opt" on:click={() => { showMore = false; playNext(song); showToast(`"${song.title}" plays next`); }}>
-                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="skipNext" size={12} /><span>Play Next</span></span>
-              </button>
-              <button class="pl-opt" on:click={() => { showMore = false; startRadio(song); }}>
-                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="sparkles" size={12} /><span>Start Song Radio</span></span>
-              </button>
-              <button class="pl-opt" on:click={() => { showMore = false; shareItem(song.id, 'track'); }}>
-                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="share" size={12} /><span>Share Track</span></span>
-              </button>
-            </div>
-          {/if}
-        </div>
+        {/if}
+        {#if canMoveDown}
+          <button class="ibtn desk-only" style="transform:rotate(180deg)" title="Move Down" aria-label="Move Down" on:click={() => D('movedown', song)}>
+            <Icon name="arrowUp" size={12} />
+          </button>
+        {/if}
+        <button class="ibtn desk-only" title="Remove from queue" aria-label="Remove from queue" on:click={() => D('remove', song)}>
+          <Icon name="close" size={12} />
+        </button>
       {/if}
+
+      <button class="ibtn more-btn" title="Track options" aria-label="Track options"
+        on:click={() => (sheetMode = 'options')}>
+        <Icon name="moreVertical" size={16} />
+      </button>
     </div>
   {/if}
 </div>
 
+{#if sheetMode}
+  <div class="sheet-backdrop song-sheet-bg" use:portal
+    on:click|self={closeSheet}
+    on:keydown={e => e.key === 'Escape' && closeSheet()}
+    role="presentation" tabindex="-1">
+    <div class="sheet-panel song-sheet" role="dialog" aria-modal="true" aria-label="Track options">
+      <!-- Track Summary Header (shows full untruncated name even for very long titles) -->
+      <div class="ss-head">
+        {#if thumbSrc}
+          <img src={thumbSrc} alt="" class="ss-art" />
+        {:else}
+          <div class="ss-art ss-art-fb"><Icon name="music" size={18} /></div>
+        {/if}
+        <div class="ss-meta">
+          <div class="ss-title">{song.title}</div>
+          <div class="ss-sub">
+            {song.artist}{#if song.album && song.album !== song.title} · {song.album}{/if}{#if song.duration > 0} · {fmt(song.duration)}{/if}
+          </div>
+        </div>
+        <button class="ibtn" on:click={closeSheet} aria-label="Close">
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+
+      {#if sheetMode === 'playlist'}
+        <div class="ss-subhead">
+          <button class="chip" style="padding:4px 10px;font-size:11px" on:click={() => (sheetMode = 'options')}>
+            <Icon name="arrowLeft" size={12} />
+            <span>Back</span>
+          </button>
+          <span class="ss-label">Save to Playlist</span>
+        </div>
+        <div class="ss-list">
+          {#if addingToPl}
+            <div class="pl-empty" style="display:flex;align-items:center;gap:8px;padding:14px">
+              <div class="spinner" style="width:14px;height:14px;border-width:2px"></div>
+              Adding to playlist…
+            </div>
+          {:else if $playlists.length === 0}
+            <div class="pl-empty" style="padding:18px;text-align:center">Create a playlist in Your Library first.</div>
+          {:else}
+            {#each $playlists as pl (pl.id)}
+              <button class="ss-opt" on:click={() => handleAddToPL(pl.id)}>
+                <Icon name="list" size={15} />
+                <span class="pl-opt-name">{pl.name}</span>
+                <span style="font-family:var(--fm);font-size:11px;color:var(--t3)">{pl.songs.length}</span>
+              </button>
+            {/each}
+          {/if}
+        </div>
+      {:else}
+        <!-- Quick Pill Actions Row -->
+        <div class="ss-quick">
+          <button class="ss-qbtn" class:on={isLiked} on:click={() => { toggleLike(song); showToast(isLiked ? 'Removed from liked' : 'Added to liked'); closeSheet(); }}>
+            <Icon name="heart" size={16} filled={isLiked} />
+            <span>{isLiked ? 'Liked' : 'Like'}</span>
+          </button>
+          <button class="ss-qbtn" on:click={() => (sheetMode = 'playlist')}>
+            <Icon name="plus" size={16} />
+            <span>Add to Playlist</span>
+          </button>
+          <button class="ss-qbtn" class:on={isDownloaded} on:click={() => { downloadTrack(song); closeSheet(); }}>
+            <Icon name="download" size={16} />
+            <span>{isDownloaded ? 'Offline Ready' : 'Download'}</span>
+          </button>
+        </div>
+
+        <div class="ss-list">
+          <button class="ss-opt" on:click={() => { closeSheet(); playNow(song); page.set('player'); }}>
+            <Icon name="play" size={15} />
+            <span>Play Now</span>
+          </button>
+          {#if context !== 'queue'}
+            <button class="ss-opt" on:click={() => { closeSheet(); playNext(song); showToast(`"${song.title}" plays next`); }}>
+              <Icon name="skipNext" size={15} />
+              <span>Play Next</span>
+            </button>
+            <button class="ss-opt" on:click={() => { closeSheet(); addToQueue(song); showToast(`"${song.title}" added to queue`); }}>
+              <Icon name="queue" size={15} />
+              <span>Add to Queue</span>
+            </button>
+          {:else}
+            {#if canMoveUp}
+              <button class="ss-opt" on:click={() => { closeSheet(); D('moveup', song); }}>
+                <Icon name="arrowUp" size={15} />
+                <span>Move Up in Queue</span>
+              </button>
+            {/if}
+            {#if canMoveDown}
+              <button class="ss-opt" on:click={() => { closeSheet(); D('movedown', song); }}>
+                <span style="display:inline-flex;transform:rotate(180deg)"><Icon name="arrowUp" size={15} /></span>
+                <span>Move Down in Queue</span>
+              </button>
+            {/if}
+            <button class="ss-opt danger" on:click={() => { closeSheet(); D('remove', song); }}>
+              <Icon name="close" size={15} />
+              <span>Remove from Queue</span>
+            </button>
+          {/if}
+          <button class="ss-opt" on:click={() => { closeSheet(); startRadio(song); }}>
+            <Icon name="sparkles" size={15} />
+            <span>Start Song Radio</span>
+          </button>
+          {#if song.album || song.albumId}
+            <button class="ss-opt" on:click={openMovieAlbum}>
+              <Icon name="music" size={15} />
+              <span>Go to Movie / Album</span>
+            </button>
+          {/if}
+          <button class="ss-opt" on:click={() => { closeSheet(); shareItem(song.id, 'track'); }}>
+            <Icon name="share" size={15} />
+            <span>Share Track</span>
+          </button>
+        </div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
 <style>
   .song-row {
+    container: songrow / inline-size;
     user-select: none;
     -webkit-user-select: none;
     touch-action: pan-y;
     transition: transform .12s ease, background .12s;
   }
   .song-row:active, .song-row.pressing {
-    transform: scale(0.97);
+    transform: scale(0.985);
     background: rgba(255,255,255,.03);
   }
   .song-row.pl-open {
@@ -300,30 +375,124 @@
     transform: none !important;
     background: rgba(255,255,255,.02);
   }
-  .sr-idx  { width:22px;flex-shrink:0;display:flex;align-items:center;justify-content:center; }
-  .sr-num  { font-family:var(--fm);font-size:11px;color:var(--t3); }
-  .sr-acts { display:flex;align-items:center;flex-shrink:0;position:relative; }
-  .pl-dropdown {
-    position:absolute;right:0;top:calc(100% + 4px);background:var(--bg3);
-    border:1px solid var(--br2);border-radius:var(--r-m);padding:4px;
-    z-index:95;min-width:168px;max-height:240px;overflow-y:auto;
-    box-shadow:0 12px 36px rgba(0,0,0,.72);
+
+  .sr-idx { width: 22px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: var(--t4); }
+  .sr-num { font-family: var(--fm); font-size: 11px; color: var(--t3); }
+
+  .s-thumb-wrap { position: relative; flex-shrink: 0; width: 46px; height: 46px; }
+  .s-thumb-wrap :global(.s-thumb), .s-thumb-wrap .s-thumb {
+    width: 46px; height: 46px; border-radius: 9px;
+    background: var(--su2); display: flex; align-items: center; justify-content: center;
+    overflow: hidden; object-fit: cover; color: var(--t4);
   }
-  .pl-empty { padding:10px 14px;font-size:12px;color:var(--t3); }
-  .pl-opt {
-    display:flex;align-items:center;justify-content:space-between;
-    width:100%;padding:8px 12px;background:none;border:none;
-    cursor:pointer;color:var(--t1);font-size:13px;border-radius:8px;
-    transition:background .1s;gap:8px;
+  .mob-playing-dot {
+    display: none;
+    position: absolute; inset: 0;
+    background: rgba(6, 6, 14, 0.62);
+    border-radius: 9px;
+    align-items: center; justify-content: center;
   }
-  .pl-opt:hover { background:var(--sur); }
-  .pl-opt-name { flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-  .s-movie {
-    display:inline-flex;align-items:center;gap:4px;margin-top:2px;padding:1px 0;
-    font-size:10.5px;color:var(--a6);opacity:0.86;max-width:100%;
-    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;
+
+  .s-meta { flex: 1; min-width: 0; }
+  .s-title {
+    font-size: 14px; font-weight: 600; color: var(--t1); line-height: 1.3;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .s-movie:hover { opacity:1;text-decoration:underline; }
+  .s-title.on { color: var(--a6); }
+
+  .s-artist {
+    display: flex; align-items: center; gap: 5px;
+    font-size: 12px; color: var(--t3); margin-top: 2px; min-width: 0;
+  }
+  .s-artist-name {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  }
+  .st-badge {
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .st-badge.dl {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: rgba(16, 185, 129, 0.16); color: var(--g);
+  }
+  .st-badge.fav { color: var(--a5); }
+
+  .s-dur { font-family: var(--fm); font-size: 10.5px; color: var(--t3); flex-shrink: 0; margin-right: 2px; }
+  .sr-acts { display: flex; align-items: center; flex-shrink: 0; gap: 2px; }
+  .more-btn { width: 38px; height: 40px; min-width: 38px; min-height: 40px; }
   .ibtn.downloaded { color: var(--g); }
-  .ibtn.downloaded:hover { background: rgba(34,197,94,.12); }
+  .ibtn.downloaded:hover { background: rgba(34, 197, 94, .12); }
+
+  /* Responsive adaptation: container-aware AND mobile viewport-aware */
+  @container songrow (inline-size < 460px) {
+    .sr-idx { display: none; }
+    .s-dur { display: none; }
+    .src-pill { display: none; }
+    .desk-only { display: none !important; }
+    .mob-playing-dot { display: flex; }
+  }
+  @media (max-width: 720px) {
+    .sr-idx { display: none; }
+    .s-dur { display: none; }
+    .src-pill { display: none; }
+    .desk-only { display: none !important; }
+    .mob-playing-dot { display: flex; }
+  }
+
+  /* Portaled Bottom Sheet / Action Dialog */
+  .song-sheet-bg { z-index: 900; }
+  .song-sheet { padding: 16px; }
+  .ss-head {
+    display: flex; align-items: center; gap: 12px;
+    padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+  .ss-art {
+    width: 48px; height: 48px; border-radius: 10px;
+    object-fit: cover; flex-shrink: 0; background: var(--su2);
+  }
+  .ss-art-fb { display: flex; align-items: center; justify-content: center; color: var(--t3); }
+  .ss-meta { flex: 1; min-width: 0; }
+  .ss-title {
+    font-family: var(--fn); font-size: 15px; font-weight: 700; color: var(--t1);
+    line-height: 1.3; word-break: break-word;
+  }
+  .ss-sub {
+    font-size: 12px; color: var(--t2); margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ss-subhead {
+    display: flex; align-items: center; gap: 10px; margin: 12px 0 8px;
+  }
+  .ss-label { font-family: var(--fn); font-size: 13px; font-weight: 700; color: var(--t1); }
+  .ss-quick {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+    margin: 12px 0;
+  }
+  .ss-qbtn {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 5px; padding: 10px 6px; border-radius: 12px;
+    background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08);
+    color: var(--t2); font-size: 11px; font-weight: 600; cursor: pointer;
+    min-height: 54px; transition: background 0.12s, border-color 0.12s;
+  }
+  .ss-qbtn:hover { background: rgba(255, 255, 255, 0.08); color: var(--t1); }
+  .ss-qbtn.on {
+    color: var(--a6); border-color: rgba(245, 158, 11, 0.45);
+    background: rgba(245, 158, 11, 0.12);
+  }
+  .ss-list {
+    display: flex; flex-direction: column; gap: 2px;
+    max-height: 46dvh; overflow-y: auto; overscroll-behavior: contain;
+    margin-top: 6px;
+  }
+  .ss-opt {
+    width: 100%; display: flex; align-items: center; gap: 12px;
+    padding: 12px 10px; border-radius: 10px; background: none; border: none;
+    color: var(--t1); font-size: 14px; font-weight: 500; text-align: left;
+    cursor: pointer; min-height: 44px; transition: background 0.1s;
+  }
+  .ss-opt:hover { background: rgba(255, 255, 255, 0.06); }
+  .ss-opt.danger { color: var(--r6); }
+  .pl-opt-name { flex: 1; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pl-empty { font-size: 12.5px; color: var(--t3); }
 </style>

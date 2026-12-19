@@ -823,6 +823,15 @@ export async function fetchArtistFromSupabase(id) {
   }
 }
 
+let _hydratePromise = null;
+
+export function ensureHydrated() {
+  if (!_hydratePromise) {
+    _hydratePromise = hydrateFromSupabase();
+  }
+  return _hydratePromise;
+}
+
 export async function hydrateFromSupabase() {
   if (!sbAdmin) return { hydrated: false };
   let songsCount = 0;
@@ -1220,16 +1229,100 @@ export async function getUserProfileById(userId) {
   return { userId: row.user_id, username: row.username, email: row.email || '', pinHash: row.pin_hash || null };
 }
 
-export function getServerLibrary(userId) {
-  const row = db.prepare('SELECT * FROM user_library WHERE user_id = ?').get(String(userId));
-  if (!row) return { liked: [], playlists: [] };
+function cleanUserSongPayload(song) {
+  if (!song?.id) return null;
   return {
-    liked: safeJsonParse(row.liked_json, []),
-    playlists: safeJsonParse(row.playlists_json, []),
+    id: String(song.id),
+    title: String(song.title || 'Unknown'),
+    artist: String(song.artist || 'Unknown Artist'),
+    album: String(song.album || ''),
+    albumId: song.albumId ? String(song.albumId) : '',
+    coverUrl: String(song.coverUrl || song.art || ''),
+    duration: Number(song.duration) || 0,
+    url: String(song.url || ''),
+    source: String(song.source || 'jiosaavn'),
   };
 }
 
-export function saveServerLibrary(userId, { liked = [], playlists = [] }) {
+export async function getServerLibrary(userId) {
+  const uid = String(userId || '').trim();
+  if (!uid) return { liked: [], playlists: [], synced: false };
+
+  // Primary source of truth: Supabase cloud account tables (works identically across ALL devices)
+  if (sbAdmin) {
+    try {
+      const [likedRes, plRes] = await Promise.all([
+        sbAdmin
+          .from('liked_songs')
+          .select('song_data, created_at')
+          .eq('user_id', uid)
+          .order('created_at', { ascending: false }),
+        sbAdmin
+          .from('playlists')
+          .select('id, name, created_at')
+          .eq('user_id', uid)
+          .order('created_at', { ascending: false }),
+      ]);
+
+      if (!likedRes.error && !plRes.error) {
+        const liked = (likedRes.data || []).map(r => r.song_data).filter(Boolean);
+        const pls = plRes.data || [];
+        let tracks = [];
+        if (pls.length > 0) {
+          const plIds = pls.map(p => p.id);
+          const trRes = await sbAdmin
+            .from('playlist_tracks')
+            .select('playlist_id, song_data, position, created_at')
+            .in('playlist_id', plIds)
+            .order('position', { ascending: true })
+            .order('created_at', { ascending: true });
+          if (!trRes.error && Array.isArray(trRes.data)) tracks = trRes.data;
+        }
+        const byPl = new Map();
+        for (const tr of tracks) {
+          if (!byPl.has(tr.playlist_id)) byPl.set(tr.playlist_id, []);
+          if (tr.song_data) byPl.get(tr.playlist_id).push(tr.song_data);
+        }
+        const playlists = pls.map(p => ({
+          id: p.id,
+          name: p.name,
+          createdAt: new Date(p.created_at).getTime(),
+          songs: byPl.get(p.id) || [],
+        }));
+
+        // Mirror locally in SQLite cache
+        db.prepare(`
+          INSERT INTO user_library (user_id, liked_json, playlists_json, updated_at)
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT(user_id) DO UPDATE SET
+            liked_json = excluded.liked_json,
+            playlists_json = excluded.playlists_json,
+            updated_at = excluded.updated_at
+        `).run(uid, JSON.stringify(liked), JSON.stringify(playlists), nowMs());
+
+        return { liked, playlists, synced: true };
+      }
+    } catch (err) {
+      console.warn('[SyncyDB/getServerLibrary]', err.message);
+    }
+  }
+
+  const row = db.prepare('SELECT * FROM user_library WHERE user_id = ?').get(uid);
+  if (!row) return { liked: [], playlists: [], synced: false };
+  return {
+    liked: safeJsonParse(row.liked_json, []),
+    playlists: safeJsonParse(row.playlists_json, []),
+    synced: false,
+  };
+}
+
+export async function saveServerLibrary(userId, { liked = [], playlists = [] }) {
+  const uid = String(userId || '').trim();
+  if (!uid) return { ok: false };
+
+  const cleanLiked = (Array.isArray(liked) ? liked : []).map(cleanUserSongPayload).filter(Boolean);
+  const cleanPls = (Array.isArray(playlists) ? playlists : []).filter(p => p?.id && p?.name);
+
   db.prepare(`
     INSERT INTO user_library (user_id, liked_json, playlists_json, updated_at)
     VALUES (?, ?, ?, ?)
@@ -1237,7 +1330,187 @@ export function saveServerLibrary(userId, { liked = [], playlists = [] }) {
       liked_json = excluded.liked_json,
       playlists_json = excluded.playlists_json,
       updated_at = excluded.updated_at
-  `).run(String(userId), JSON.stringify(liked), JSON.stringify(playlists), nowMs());
+  `).run(uid, JSON.stringify(cleanLiked), JSON.stringify(cleanPls), nowMs());
+
+  if (!sbAdmin) return { ok: true, cloud: false };
+
+  try {
+    // Sync liked_songs to Supabase (upsert incoming, remove dropped)
+    const { data: existingLikes } = await sbAdmin
+      .from('liked_songs')
+      .select('song_id')
+      .eq('user_id', uid);
+    const desiredLikeIds = new Set(cleanLiked.map(s => s.id));
+    for (const r of existingLikes || []) {
+      if (!desiredLikeIds.has(String(r.song_id))) {
+        await sbAdmin.from('liked_songs').delete().eq('user_id', uid).eq('song_id', String(r.song_id));
+      }
+    }
+    if (cleanLiked.length > 0) {
+      await sbAdmin.from('liked_songs').upsert(
+        cleanLiked.map(s => ({ user_id: uid, song_id: s.id, song_data: s })),
+        { onConflict: 'user_id,song_id' }
+      );
+    }
+
+    // Sync playlists + tracks to Supabase
+    const { data: existingPls } = await sbAdmin.from('playlists').select('id').eq('user_id', uid);
+    const desiredPlIds = new Set(cleanPls.map(p => String(p.id)));
+    for (const r of existingPls || []) {
+      if (!desiredPlIds.has(String(r.id))) {
+        await sbAdmin.from('playlists').delete().eq('id', r.id).eq('user_id', uid);
+      }
+    }
+    for (const pl of cleanPls) {
+      const pid = String(pl.id);
+      await sbAdmin.from('playlists').upsert(
+        { id: pid, user_id: uid, name: String(pl.name).trim(), updated_at: new Date().toISOString() },
+        { onConflict: 'id' }
+      );
+      const plSongs = (Array.isArray(pl.songs) ? pl.songs : []).map(cleanUserSongPayload).filter(Boolean);
+      const { data: existingTr } = await sbAdmin
+        .from('playlist_tracks')
+        .select('song_id')
+        .eq('playlist_id', pid);
+      const desiredTrIds = new Set(plSongs.map(s => s.id));
+      for (const tr of existingTr || []) {
+        if (!desiredTrIds.has(String(tr.song_id))) {
+          await sbAdmin.from('playlist_tracks').delete().eq('playlist_id', pid).eq('song_id', String(tr.song_id));
+        }
+      }
+      if (plSongs.length > 0) {
+        await sbAdmin.from('playlist_tracks').upsert(
+          plSongs.map((s, idx) => ({
+            playlist_id: pid,
+            song_id: s.id,
+            song_data: s,
+            position: idx,
+          })),
+          { onConflict: 'playlist_id,song_id' }
+        );
+      }
+    }
+    return { ok: true, cloud: true };
+  } catch (err) {
+    console.warn('[SyncyDB/saveServerLibrary]', err.message);
+    return { ok: false, cloud: false, error: err.message };
+  }
+}
+
+export async function cloudToggleLike(userId, song, likedFlag) {
+  const uid = String(userId || '').trim();
+  if (!uid || !sbAdmin) return false;
+  try {
+    if (likedFlag) {
+      const clean = cleanUserSongPayload(song);
+      if (!clean) return false;
+      const { error } = await sbAdmin
+        .from('liked_songs')
+        .upsert({ user_id: uid, song_id: clean.id, song_data: clean }, { onConflict: 'user_id,song_id' });
+      return !error;
+    }
+    const sid = String(typeof song === 'string' ? song : song?.id || '');
+    if (!sid) return false;
+    const { error } = await sbAdmin.from('liked_songs').delete().eq('user_id', uid).eq('song_id', sid);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function cloudUpsertPlaylistWithSongs(userId, pl) {
+  const uid = String(userId || '').trim();
+  if (!uid || !pl?.id || !pl?.name || !sbAdmin) return false;
+  try {
+    const pid = String(pl.id);
+    const { error } = await sbAdmin.from('playlists').upsert(
+      { id: pid, user_id: uid, name: String(pl.name).trim(), updated_at: new Date().toISOString() },
+      { onConflict: 'id' }
+    );
+    if (error) return false;
+    const songs = (Array.isArray(pl.songs) ? pl.songs : []).map(cleanUserSongPayload).filter(Boolean);
+    if (songs.length > 0) {
+      const { error: tErr } = await sbAdmin.from('playlist_tracks').upsert(
+        songs.map((s, idx) => ({ playlist_id: pid, song_id: s.id, song_data: s, position: idx })),
+        { onConflict: 'playlist_id,song_id' }
+      );
+      if (tErr) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function cloudRenamePlaylistAdmin(userId, pid, name) {
+  if (!userId || !pid || !name || !sbAdmin) return false;
+  try {
+    const { error } = await sbAdmin
+      .from('playlists')
+      .update({ name: String(name).trim(), updated_at: new Date().toISOString() })
+      .eq('id', String(pid))
+      .eq('user_id', String(userId));
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function cloudDeletePlaylistAdmin(userId, pid) {
+  if (!userId || !pid || !sbAdmin) return false;
+  try {
+    const { error } = await sbAdmin
+      .from('playlists')
+      .delete()
+      .eq('id', String(pid))
+      .eq('user_id', String(userId));
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function cloudAddPlaylistTrackAdmin(userId, pid, song, position = 0) {
+  if (!userId || !pid || !sbAdmin) return false;
+  try {
+    const { data: owner } = await sbAdmin
+      .from('playlists')
+      .select('id')
+      .eq('id', String(pid))
+      .eq('user_id', String(userId))
+      .maybeSingle();
+    if (!owner) return false;
+    const clean = cleanUserSongPayload(song);
+    if (!clean) return false;
+    const { error } = await sbAdmin.from('playlist_tracks').upsert(
+      { playlist_id: String(pid), song_id: clean.id, song_data: clean, position: Number(position) || 0 },
+      { onConflict: 'playlist_id,song_id' }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function cloudRemovePlaylistTrackAdmin(userId, pid, songId) {
+  if (!userId || !pid || !songId || !sbAdmin) return false;
+  try {
+    const { data: owner } = await sbAdmin
+      .from('playlists')
+      .select('id')
+      .eq('id', String(pid))
+      .eq('user_id', String(userId))
+      .maybeSingle();
+    if (!owner) return false;
+    const { error } = await sbAdmin
+      .from('playlist_tracks')
+      .delete()
+      .eq('playlist_id', String(pid))
+      .eq('song_id', String(songId));
+    return !error;
+  } catch {
+    return false;
+  }
 }
 
 export async function addExtraFaceDescriptor(userId, username, descriptor) {

@@ -136,7 +136,7 @@ export async function searchMusic(query) {
   if (!query?.trim()) return [];
   try {
     const q = encodeURIComponent(query.trim());
-    const data = await fetchJsonWithOfflineCache(`/api/search?q=${q}`, `api:search:${q.toLowerCase()}`);
+    const data = await fetchJsonWithOfflineCache(`/api/search?q=${q}`, `api:search:${q.toLowerCase()}`, 15000);
     return (data.songs || []).map(resolveSongStream);
   } catch (e) {
     console.warn('[SyncyAPI/search]', e.message);
@@ -153,7 +153,7 @@ export async function searchAll(query) {
   }
   try {
     const q = encodeURIComponent(query.trim());
-    const data = await fetchJsonWithOfflineCache(`/api/search?q=${q}`, `api:search:${q.toLowerCase()}`);
+    const data = await fetchJsonWithOfflineCache(`/api/search?q=${q}`, `api:search:${q.toLowerCase()}`, 15000);
     return {
       songs: (data.songs || []).map(resolveSongStream),
       artists: data.artists || [],
@@ -319,5 +319,26 @@ export async function getSongRadio(song, limit = 20) {
     return (data.songs || []).map(resolveSongStream);
   } catch {
     return [];
+  }
+}
+
+export async function getMovieSoundtrack(song) {
+  if (!song?.id && !song?.album && !song?.albumId) return null;
+  try {
+    const p = new URLSearchParams({
+      songId: String(song.id || ''),
+      albumId: String(song.albumId || ''),
+      album: String(song.album || ''),
+      title: String(song.title || ''),
+    });
+    const cacheKey = `api:movie:${song.albumId || song.id}`;
+    const data = await fetchJsonWithOfflineCache(`/api/movie?${p}`, cacheKey, 9000);
+    if (!data?.movie) return null;
+    return {
+      ...data.movie,
+      songs: (data.movie.songs || []).map(resolveSongStream),
+    };
+  } catch {
+    return null;
   }
 }

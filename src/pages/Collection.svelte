@@ -275,4 +275,16 @@
     font-family:var(--fm);font-size:11px;color:var(--t3);letter-spacing:.04em;
   }
   .coll-footer .dot { margin:0 6px; }
+
+  @media (max-width: 560px) {
+    .coll-header { padding: 14px 14px 12px; }
+    .back-btn { margin-bottom: 12px; }
+    .coll-hero { gap: 12px; align-items: center; }
+    .coll-art { width: 100px; height: 100px; }
+    .coll-title { font-size: 18px; }
+    .coll-actions { padding: 12px 14px; gap: 10px; }
+    .play-all-btn { padding: 11px 22px; font-size: 13.5px; }
+    .action-icon-btn { width: 42px; height: 42px; }
+    .coll-tracks { padding: 0 4px; }
+  }
 </style>

@@ -3,7 +3,7 @@
   import { get } from 'svelte/store';
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { searchMusic, searchJioSaavn, searchAll } from '$lib/services/musicApi.js';
+  import { searchAll, fetchHomeModules, peekHomeModules } from '$lib/services/musicApi.js';
   import { queue, playing, playNow, playPlaylist, addToQueue } from '$lib/stores/player.js';
   import { toggleLike, addSongToPlaylist, saveCollectionAsPlaylist, downloadTrack, showToast, page, navigateTo } from '$lib/stores/app.js';
   import { searchState, resetSearchQuery } from '$lib/stores/search.js';
@@ -11,14 +11,14 @@
   import Icon from '../components/Icon.svelte';
 
   const BROWSE = [
-    { label: 'Bollywood', color: '#be185d', q: 'bollywood hits 2024' },
-    { label: 'Pop',       color: '#6d28d9', q: 'pop songs hindi'     },
-    { label: 'Hip-Hop',   color: '#0369a1', q: 'hindi hip hop'       },
-    { label: 'Devotional',color: '#92400e', q: 'bhakti songs'        },
-    { label: 'Rock',      color: '#1e3a8a', q: 'indian rock songs'   },
-    { label: 'Romance',   color: '#9d174d', q: 'romantic hindi songs'},
-    { label: 'Indie',     color: '#065f46', q: 'hindi indie music'   },
-    { label: 'Party',     color: '#7c2d12', q: 'party songs 2024'    },
+    { label: 'Bollywood', color: '#be185d', q: 'bollywood hits 2026', mood: 'hindi' },
+    { label: 'Pop',       color: '#6d28d9', q: 'pop songs hindi', mood: 'pop' },
+    { label: 'Hip-Hop',   color: '#0369a1', q: 'hindi hip hop', mood: 'workout' },
+    { label: 'Devotional',color: '#92400e', q: 'bhakti songs', mood: 'devotional' },
+    { label: 'Rock',      color: '#1e3a8a', q: 'indian rock songs', mood: 'rock' },
+    { label: 'Romance',   color: '#9d174d', q: 'romantic hindi songs', mood: 'hindi' },
+    { label: 'Indie',     color: '#065f46', q: 'hindi indie music', mood: 'indie' },
+    { label: 'Party',     color: '#7c2d12', q: 'party songs 2026', mood: 'party' },
   ];
 
   const SEARCH_TABS = [
@@ -31,6 +31,7 @@
 
   let q = $searchState.q;
   let loading = false, timer;
+  let searchSeq = 0;
   let trendingLoading = false;
   let inp;
   let bodyEl;
@@ -51,6 +52,7 @@
     clearTimeout(timer);
 
     if (!trimmed) {
+      ++searchSeq;
       if ($searchState.lastFetchedQuery !== '' || $searchState.results.length > 0 || $searchState.movieSoundtrack) {
         searchState.update(s => ({
           ...s,
@@ -66,9 +68,11 @@
       loading = false;
     } else if (trimmed !== $searchState.lastFetchedQuery) {
       loading = true;
+      const seq = ++searchSeq;
       timer = setTimeout(async () => {
         try {
           const allResults = await searchAll(trimmed);
+          if (seq !== searchSeq) return;
           searchState.update(s => ({
             ...s,
             lastFetchedQuery: trimmed,
@@ -77,9 +81,10 @@
             omniAlbums: allResults.albums ?? [],
             omniPlaylists: allResults.playlists ?? [],
             movieSoundtrack: allResults.movieSoundtrack ?? null,
-            movieExpanded: false,
+            movieExpanded: true,
           }));
         } catch {
+          if (seq !== searchSeq) return;
           searchState.update(s => ({
             ...s,
             lastFetchedQuery: trimmed,
@@ -91,9 +96,9 @@
             movieExpanded: false,
           }));
         } finally {
-          loading = false;
+          if (seq === searchSeq) loading = false;
         }
-      }, 340);
+      }, 320);
     } else {
       loading = false;
     }
@@ -109,23 +114,25 @@
     if (!get(searchState).trendingLoaded) {
       trendingLoading = true;
       try {
-        const tRes = await searchJioSaavn('trending bollywood hits 2024');
-        searchState.update(s => ({ ...s, trending: tRes, trendingLoaded: true }));
+        const homeData = peekHomeModules('all') || (await fetchHomeModules('all'));
+        const tRes = homeData?.trending || [];
+        const imgs = {};
+        const pool = [...(homeData?.allPlaylists || homeData?.featuredPlaylists || []), ...(homeData?.trending || [])];
+        BROWSE.forEach((cat, idx) => {
+          const moodHit = pool.find(item => (item.moodTag === cat.mood || '').toString() && item.coverUrl);
+          const pick = moodHit || pool[idx % Math.max(1, pool.length)];
+          if (pick?.coverUrl) imgs[cat.label] = pick.coverUrl;
+        });
+        searchState.update(s => ({
+          ...s,
+          trending: tRes,
+          catImages: Object.keys(imgs).length ? imgs : s.catImages,
+          trendingLoaded: true,
+        }));
       } catch {
         searchState.update(s => ({ ...s, trendingLoaded: true }));
       } finally {
         trendingLoading = false;
-      }
-
-      for (const cat of BROWSE) {
-        searchJioSaavn(cat.q).then(res => {
-          if (res[0]?.coverUrl) {
-            searchState.update(s => ({
-              ...s,
-              catImages: { ...s.catImages, [cat.label]: res[0].coverUrl },
-            }));
-          }
-        }).catch(() => {});
       }
     }
   });
@@ -185,7 +192,7 @@
           <circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/>
         </svg>
       </span>
-      <input class="srch-inp" type="search" placeholder="Artists, songs, podcasts…"
+      <input class="srch-inp" type="search" placeholder="Artists, songs, movies…"
         bind:value={q} bind:this={inp} autocomplete="off" />
       {#if loading}
         <span class="srch-end"><span class="spinner" style="width:15px;height:15px;border-color:rgba(0,0,0,.15);border-top-color:#111"></span></span>
@@ -265,8 +272,8 @@
         <div style="font-size:12px;margin-top:6px">Try different keywords</div>
       </div>
     {:else}
-      <!-- Specialized Movie Soundtrack Playlist Card (Direct Movie Search OR Other Songs From Song's Movie) -->
-      {#if movieSoundtrack && movieSoundtrack.songs?.length > 0 && (activeTab === 'all' || activeTab === 'playlists' || activeTab === 'albums')}
+      <!-- Direct Movie Search Soundtrack Card (only when user searches a movie — per-song movie lives below Lyrics in Now Playing) -->
+      {#if movieSoundtrack && movieSoundtrack.matchedBy === 'movie' && movieSoundtrack.songs?.length > 0 && (activeTab === 'all' || activeTab === 'playlists' || activeTab === 'albums')}
         <div class="movie-box" in:fly={{ y: 8, duration: 220 }}>
           <div class="movie-hdr">
             {#if movieSoundtrack.coverUrl}
@@ -275,17 +282,17 @@
             <div style="flex:1;min-width:0">
               <div class="movie-kicker">
                 <Icon name="music" size={11} />
-                <span>{movieSoundtrack.matchedBy === 'movie' ? 'MOVIE SOUNDTRACK PLAYLIST' : 'MORE SONGS FROM THIS MOVIE'}</span>
+                <span>MOVIE SOUNDTRACK</span>
               </div>
               <div class="movie-title">{movieSoundtrack.title} {movieSoundtrack.year ? `(${movieSoundtrack.year})` : ''}</div>
               <div class="movie-sub">
-                {movieSoundtrack.songs.length} tracks · {movieSoundtrack.artist || 'Complete Movie Soundtrack'}
+                {movieSoundtrack.songs.length} songs · {movieSoundtrack.artist || 'Full Movie Album'}
               </div>
               <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px">
                 <button class="btn-primary" style="padding:7px 14px;font-size:11.5px"
                   on:click={() => { playPlaylist(movieSoundtrack.songs, 0); page.set('player'); }}>
                   <Icon name="play" size={11} />
-                  <span>Play Movie Mix</span>
+                  <span>Play Movie</span>
                 </button>
                 <button class="chip on" style="padding:6px 12px;font-size:11.5px"
                   on:click={() => saveMovieSoundtrackPlaylist(movieSoundtrack)}>
@@ -303,12 +310,12 @@
           </div>
 
           <div class="movie-tracks">
-            {#each (movieExpanded ? movieSoundtrack.songs : movieSoundtrack.songs.slice(0, 6)) as ms, idx (ms.id)}
+            {#each (movieExpanded ? movieSoundtrack.songs : movieSoundtrack.songs.slice(0, 8)) as ms, idx (ms.id)}
               <SongRow song={ms} index={idx + 1}
                 on:play={onPlay} on:like={onLike} on:download={onDL} on:addtopl={onAddPL}
               />
             {/each}
-            {#if movieSoundtrack.songs.length > 6}
+            {#if movieSoundtrack.songs.length > 8}
               <button class="chip" style="width:100%;margin-top:8px;padding:7px;font-size:11.5px"
                 on:click={() => searchState.update(s => ({ ...s, movieExpanded: !s.movieExpanded }))}>
                 {movieExpanded ? 'Show fewer movie tracks' : `Show all ${movieSoundtrack.songs.length} songs in ${movieSoundtrack.title}`}
@@ -407,6 +414,7 @@
     font-family:var(--fb);border-radius:14px;
     caret-color:#111;
   }
+  .srch-inp::-webkit-search-cancel-button { -webkit-appearance:none; appearance:none; }
   .srch-inp::placeholder { color:#888; }
   .srch-end {
     position:absolute;right:12px;top:50%;transform:translateY(-50%);
@@ -528,7 +536,9 @@
   .movie-sub { font-size:11.5px;color:var(--t2);margin-top:3px; }
   .movie-tracks { margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08); }
   @media (max-width:480px) {
-    .movie-hdr { flex-direction:column; }
-    .movie-art { width:72px;height:72px; }
+    .movie-box { padding:12px 10px;border-radius:14px; }
+    .movie-hdr { gap:10px;align-items:center; }
+    .movie-art { width:64px;height:64px; }
+    .movie-title { font-size:16px; }
   }
 </style>

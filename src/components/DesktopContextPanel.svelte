@@ -22,6 +22,7 @@
     selectConnectTarget,
   } from '../lib/services/connect.js';
   import Lyrics from './Lyrics.svelte';
+  import MovieSoundtrackCard from './MovieSoundtrackCard.svelte';
   import Icon from './Icon.svelte';
 
   const dispatch = createEventDispatcher();
@@ -96,6 +97,7 @@
     {:else if tab === 'lyrics'}
       {#if $currentSong}
         <Lyrics songId={$currentSong.id} onClose={() => {}} />
+        <MovieSoundtrackCard song={$currentSong} compact={true} />
       {:else}
         <div style="padding:36px 12px;text-align:center;color:var(--t3);font-size:12px">Play a track to see synced lyrics.</div>
       {/if}

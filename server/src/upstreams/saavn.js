@@ -46,14 +46,19 @@ export function bitrateMap(urls) {
   return map;
 }
 
+export function isCompilationAlbumTitle(album = '') {
+  const a = cleanText(album || '');
+  if (!a) return true;
+  return /\b(best of|all time|collection|top\s+\d+|hits|essentials|superhits|jukebox|evergreen|non[\s-]?stop|anthology|chartbusters|mashup|lofi|unplugged|playlist|pocket cinema|revisited|originals|specials?|tribute|spotlight|radio mix|slowed|reverb|karaoke|instrumental|soulful|golden era|heartbreak|classics|party mix|chill mix|romance mix|sad mix|late night|happy vibes|next on repeat|couple dance|through the years|winter coffee|endless love|dil se dance|sad songs|love songs|bollywood)\b/i.test(
+    a
+  );
+}
+
 export function extractMovieName(title = '', album = '') {
   const mTitle = String(title || '').match(/\(From\s+["'“]([^"'”]+)["'”]\)/i);
   if (mTitle?.[1]) return cleanText(mTitle[1]);
   const a = cleanText(album || '');
-  if (!a) return '';
-  if (/best of|all time|collection|top \d+|hits of|superhits|jukebox|evergreen hits/i.test(a)) {
-    return '';
-  }
+  if (!a || isCompilationAlbumTitle(a)) return '';
   return a;
 }
 
@@ -116,15 +121,19 @@ export function getMirrorStatus() {
  * Queries Saavn mirrors sequentially with fast timeout + automatic failover.
  * Handles subtle route differences between saavn.sumit.co and older saavn.dev mirrors.
  */
-export async function fetchSaavnJson(routePaths, timeoutMs = 6000) {
+export async function fetchSaavnJson(routePaths, timeoutMs = 4800) {
   const paths = Array.isArray(routePaths) ? routePaths : [routePaths];
   const mirrors = getOrderedMirrors();
+  const now = Date.now();
 
   for (const base of mirrors) {
+    const h = mirrorHealth.get(base);
+    const isDegraded = !!(h && h.degradedUntil > now);
+    const attemptMs = isDegraded ? Math.min(timeoutMs, 2200) : timeoutMs;
     for (const p of paths) {
       try {
         const res = await fetch(`${base}${p}`, {
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(attemptMs),
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -141,11 +150,12 @@ export async function fetchSaavnJson(routePaths, timeoutMs = 6000) {
         return { data: json, mirror: base };
       } catch (err) {
         const prev = mirrorHealth.get(base) || {};
-        const isHttp400 = String(err.message || '').includes('HTTP 400');
-        if (!isHttp400) {
+        const msg = String(err.message || '');
+        const isClientErr = /HTTP 40[04]/.test(msg);
+        if (!isClientErr) {
           mirrorHealth.set(base, {
             degradedUntil: Date.now() + 120_000,
-            lastError: err.message,
+            lastError: msg,
             okCount: prev.okCount || 0,
           });
         }

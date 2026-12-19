@@ -9,6 +9,12 @@ import {
   getUserProfileById,
   saveServerLibrary,
   getServerLibrary,
+  cloudToggleLike,
+  cloudUpsertPlaylistWithSongs,
+  cloudRenamePlaylistAdmin,
+  cloudDeletePlaylistAdmin,
+  cloudAddPlaylistTrackAdmin,
+  cloudRemovePlaylistTrackAdmin,
   getAdminActivityOverview,
 } from '../db/store.js';
 import {
@@ -237,15 +243,69 @@ export async function registerAuthRoutes(app) {
   app.get('/api/library', async (req, reply) => {
     const authUser = await resolveAuthUser(req);
     if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
-    return getServerLibrary(authUser.sub);
+    return await getServerLibrary(authUser.sub);
   });
 
   app.put('/api/library', async (req, reply) => {
     const authUser = await resolveAuthUser(req);
     if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
     const { liked = [], playlists = [] } = req.body || {};
-    saveServerLibrary(authUser.sub, { liked, playlists });
-    return { ok: true };
+    const res = await saveServerLibrary(authUser.sub, { liked, playlists });
+    return res;
+  });
+
+  // Atomic cross-device account sync mutations (backed directly by Supabase via service role)
+  app.post('/api/library/like', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const { song } = req.body || {};
+    const ok = await cloudToggleLike(authUser.sub, song, true);
+    return { ok };
+  });
+
+  app.delete('/api/library/like/:songId', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const ok = await cloudToggleLike(authUser.sub, req.params.songId, false);
+    return { ok };
+  });
+
+  app.post('/api/library/playlists', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const { playlist } = req.body || {};
+    const ok = await cloudUpsertPlaylistWithSongs(authUser.sub, playlist);
+    return { ok };
+  });
+
+  app.patch('/api/library/playlists/:id', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const { name } = req.body || {};
+    const ok = await cloudRenamePlaylistAdmin(authUser.sub, req.params.id, name);
+    return { ok };
+  });
+
+  app.delete('/api/library/playlists/:id', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const ok = await cloudDeletePlaylistAdmin(authUser.sub, req.params.id);
+    return { ok };
+  });
+
+  app.post('/api/library/playlists/:id/tracks', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const { song, position = 0 } = req.body || {};
+    const ok = await cloudAddPlaylistTrackAdmin(authUser.sub, req.params.id, song, position);
+    return { ok };
+  });
+
+  app.delete('/api/library/playlists/:id/tracks/:songId', async (req, reply) => {
+    const authUser = await resolveAuthUser(req);
+    if (!authUser) return reply.code(401).send({ error: 'Unauthorized' });
+    const ok = await cloudRemovePlaylistTrackAdmin(authUser.sub, req.params.id, req.params.songId);
+    return { ok };
   });
 }
 

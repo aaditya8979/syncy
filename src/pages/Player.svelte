@@ -11,8 +11,10 @@
   import { connectDevices, activeTargetDevice, selectConnectTarget, connectDeviceId } from '$lib/services/connect.js';
   import SongRow from '../components/SongRow.svelte';
   import Lyrics from '../components/Lyrics.svelte';
+  import MovieSoundtrackCard from '../components/MovieSoundtrackCard.svelte';
   import ConnectModal from '../components/ConnectModal.svelte';
   import Icon from '../components/Icon.svelte';
+  import { portal } from '$lib/utils/portal.js';
 
   $: isLiked = $currentSong ? $liked.some(s => s.id === $currentSong.id) : false;
   const fmt = s => s > 0 ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '0:00';
@@ -181,18 +183,6 @@
       <div class="song-info">
         <div class="si-title">{$currentSong?.title ?? 'Nothing playing'}</div>
         <div class="si-artist">{$currentSong?.artist ?? 'Search & add songs to play'}</div>
-        {#if $currentSong?.album}
-          <div style="margin-top:6px;display:flex;align-items:center;justify-content:center">
-            <button class="chip" style="font-size:11px;padding:3px 10px"
-              on:click={() => {
-                if ($currentSong.albumId) navigateTo('collection', $currentSong.albumId, 'albums');
-                else navigateTo('search');
-              }}>
-              <Icon name="music" size={11} />
-              <span>Movie / Album: {$currentSong.album}</span>
-            </button>
-          </div>
-        {/if}
         {#if $currentSong?.source}
           <span class="src-pill {$currentSong.source}" style="margin-top:8px;display:inline-flex">{$currentSong.source}</span>
         {/if}
@@ -237,79 +227,13 @@
         </button>
         <div style="flex:1"></div>
         <!-- 3-dot menu -->
-        <div style="position:relative">
-          <button class="ibtn" style="width:38px;height:38px" title="More options"
-            on:click={() => { showMenu = !showMenu; showMenuPL = false; }}>
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-              <circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>
-            </svg>
-          </button>
-          {#if showMenu}
-            <div class="td-dropdown">
-              <button class="td-opt" on:click={() => { $currentSong && startRadio($currentSong); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
-                <span>Start Song Radio</span>
-              </button>
-              <button class="td-opt" on:click={() => { $currentSong && playNext($currentSong); showToast('Playing next'); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
-                <span>Play Next</span>
-              </button>
-              <button class="td-opt" on:click={() => { $currentSong && shareItem($currentSong.id, 'track'); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
-                <span>Share</span>
-              </button>
-              <button class="td-opt" on:click={() => { showLyrics = !showLyrics; closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="8" x2="21" y2="8"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="16" x2="12" y2="16"/></svg>
-                <span>Lyrics</span>
-              </button>
-              <button class="td-opt" on:click={() => { showDspSheet = true; closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>
-                <span>EQ, Speed & Sleep Timer</span>
-              </button>
-              <button class="td-opt" on:click={() => { navigateTo('settings'); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4"/></svg>
-                <span>Audio Settings</span>
-              </button>
-              <button class="td-opt" on:click={() => { $currentSong && downloadTrack($currentSong); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-                <span>Download Offline</span>
-              </button>
-              <div class="td-divider"></div>
-              <button class="td-opt" on:click={() => showMenuPL = !showMenuPL}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                <span>Add to Playlist</span>
-                <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" style="margin-left:auto"><polyline points="9 18 15 12 9 6"/></svg>
-              </button>
-              {#if showMenuPL}
-                <div class="td-sub">
-                  {#if $playlists.length === 0}
-                    <div style="padding:8px 14px;font-size:12px;color:var(--t3)">No playlists yet</div>
-                  {:else}
-                    {#each $playlists as pl}
-                      <button class="td-opt" on:click={() => { addSongToPlaylist(pl.id, $currentSong); showToast(`Added to "${pl.name}"`); closeMenu(); }}>
-                        <span>{pl.name}</span>
-                        <span style="font-family:var(--fm);font-size:10px;color:var(--t3);margin-left:auto">{pl.songs.length}</span>
-                      </button>
-                    {/each}
-                  {/if}
-                </div>
-              {/if}
-              <button class="td-opt" on:click={() => { $currentSong && addToQueue($currentSong); showToast('Added to queue'); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
-                <span>Add to Queue</span>
-              </button>
-              <div class="td-divider"></div>
-              <button class="td-opt" class:liked={isLiked} on:click={() => { $currentSong && toggleLike($currentSong); showToast(isLiked?'Removed from favourites':'Added to favourites'); closeMenu(); }}>
-                <svg width="16" height="16" viewBox="0 0 24 24" fill={isLiked?'currentColor':'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-                <span>{isLiked ? 'Remove from Favourites' : 'Add to Favourites'}</span>
-              </button>
-            </div>
-          {/if}
-        </div>
+        <button class="ibtn" style="width:38px;height:38px" title="More options" aria-label="Track options"
+          on:click={() => { showMenu = !showMenu; showMenuPL = false; }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+            <circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/>
+          </svg>
+        </button>
       </div>
-      {#if showMenu}
-        <div style="position:fixed;inset:0;z-index:48" on:click={closeMenu} role="button" tabindex="-1" on:keydown={() => {}}></div>
-      {/if}
 
       <div class="seek-area">
         <input type="range" min="0" max="100" step="0.1" value={sliderVal}
@@ -385,6 +309,7 @@
       <div style="height: 8px"></div>
       {#if $currentSong}
         <Lyrics songId={$currentSong.id} onClose={() => {}} />
+        <MovieSoundtrackCard song={$currentSong} />
       {/if}
 
     </div>
@@ -405,26 +330,14 @@
           <div style="padding:48px;text-align:center;color:var(--t3);font-size:13px">Queue is empty</div>
         {:else}
           {#each $queue as song, i (`${song.id}_${i}`)}
-            <div style="display:flex;align-items:center;gap:4px">
-              <div style="flex:1;min-width:0">
-                <SongRow {song} index={i+1} context="queue"
-                  on:play={() => { qIdx.set(i); playSong(song); }}
-                  on:remove={() => removeFromQueue(i)}
-                />
-              </div>
-              <div style="display:flex;flex-direction:column;gap:2px;padding-right:6px">
-                {#if i > 0}
-                  <button class="ibtn" style="width:24px;height:22px;min-width:24px;min-height:22px" title="Move Up" on:click={() => reorderQueue(i, i - 1)}>
-                    <Icon name="arrowUp" size={11} />
-                  </button>
-                {/if}
-                {#if i < $queue.length - 1}
-                  <button class="ibtn" style="width:24px;height:22px;min-width:24px;min-height:22px;transform:rotate(180deg)" title="Move Down" on:click={() => reorderQueue(i, i + 1)}>
-                    <Icon name="arrowUp" size={11} />
-                  </button>
-                {/if}
-              </div>
-            </div>
+            <SongRow {song} index={i + 1} context="queue"
+              canMoveUp={i > 0}
+              canMoveDown={i < $queue.length - 1}
+              on:play={() => { qIdx.set(i); playSong(song); }}
+              on:moveup={() => reorderQueue(i, i - 1)}
+              on:movedown={() => reorderQueue(i, i + 1)}
+              on:remove={() => removeFromQueue(i)}
+            />
           {/each}
           {#if $currentSong}
             <div style="padding:12px 14px">
@@ -439,6 +352,74 @@
     </div>
   {/if}
 </div>
+
+{#if showMenu && $currentSong}
+  <div class="sheet-backdrop" style="z-index:900" use:portal
+    on:click|self={closeMenu}
+    on:keydown={e => e.key === 'Escape' && closeMenu()}
+    role="presentation" tabindex="-1">
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Track options">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.08);margin-bottom:8px">
+        <div style="min-width:0;flex:1">
+          <div style="font-family:var(--fn);font-size:15px;font-weight:700;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{$currentSong.title}</div>
+          <div style="font-size:12px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{$currentSong.artist}</div>
+        </div>
+        <button class="ibtn" on:click={closeMenu} aria-label="Close"><Icon name="close" size={16} /></button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:2px">
+        <button class="td-opt" on:click={() => { startRadio($currentSong); closeMenu(); }}>
+          <Icon name="sparkles" size={15} /><span>Start Song Radio</span>
+        </button>
+        {#if $currentSong.album || $currentSong.albumId}
+          <button class="td-opt" on:click={() => {
+            const c = $currentSong;
+            closeMenu();
+            if (c.albumId) navigateTo('collection', c.albumId, 'albums');
+            else navigateTo('search');
+          }}>
+            <Icon name="music" size={15} /><span>Go to Movie / Album</span>
+          </button>
+        {/if}
+        <button class="td-opt" on:click={() => { playNext($currentSong); showToast('Playing next'); closeMenu(); }}>
+          <Icon name="skipNext" size={15} /><span>Play Next</span>
+        </button>
+        <button class="td-opt" on:click={() => { shareItem($currentSong.id, 'track'); closeMenu(); }}>
+          <Icon name="share" size={15} /><span>Share Track</span>
+        </button>
+        <button class="td-opt" on:click={() => { showDspSheet = true; closeMenu(); }}>
+          <Icon name="sliders" size={15} /><span>EQ, Speed & Sleep Timer</span>
+        </button>
+        <button class="td-opt" on:click={() => { navigateTo('settings'); closeMenu(); }}>
+          <Icon name="settings" size={15} /><span>Audio Settings</span>
+        </button>
+        <button class="td-opt" on:click={() => { downloadTrack($currentSong); closeMenu(); }}>
+          <Icon name="download" size={15} /><span>Download Offline</span>
+        </button>
+        <div class="td-divider"></div>
+        <button class="td-opt" on:click={() => showMenuPL = !showMenuPL}>
+          <Icon name="plus" size={15} /><span>Add to Playlist</span>
+        </button>
+        {#if showMenuPL}
+          <div class="td-sub">
+            {#if $playlists.length === 0}
+              <div style="padding:8px 14px;font-size:12px;color:var(--t3)">No playlists yet</div>
+            {:else}
+              {#each $playlists as pl}
+                <button class="td-opt" on:click={() => { addSongToPlaylist(pl.id, $currentSong); showToast(`Added to "${pl.name}"`); closeMenu(); }}>
+                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">{pl.name}</span>
+                  <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{pl.songs.length}</span>
+                </button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+        <button class="td-opt" class:liked={isLiked} on:click={() => { toggleLike($currentSong); showToast(isLiked?'Removed from favourites':'Added to favourites'); closeMenu(); }}>
+          <Icon name="heart" size={15} filled={isLiked} /><span>{isLiked ? 'Remove from Favourites' : 'Add to Favourites'}</span>
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 {#if showDspSheet}
   <div class="sheet-backdrop" on:click|self={() => (showDspSheet = false)} on:keydown={e => e.key === 'Escape' && (showDspSheet = false)} role="presentation" tabindex="-1">
@@ -514,9 +495,9 @@
 
   /* ── VINYL DISC ─────────────────────────────────── */
   .art-outer {
-    width:min(240px,66vw); aspect-ratio:1;
+    width:min(228px,58vw,29dvh); aspect-ratio:1;
     border-radius:50%; flex-shrink:0;
-    position:relative; margin-top:6px;
+    position:relative; margin-top:4px;
     transition:box-shadow 1.2s ease;
   }
   .vinyl-ring {
@@ -600,17 +581,9 @@
 
   .queue-panel { flex:1;display:flex;flex-direction:column;overflow:hidden; }
   .qhdr        { display:flex;align-items:center;gap:6px;padding:12px 16px;border-bottom:1px solid var(--brd); }
-  .qlist       { flex:1;overflow-y:auto;padding:6px 8px; }
+  .qlist       { flex:1;overflow-y:auto;padding:6px 6px; }
 
-  /* ── 3-DOT DROPDOWN ──────────────────────────── */
-  .td-dropdown {
-    position:absolute; right:0; bottom:calc(100% + 8px);
-    background:var(--bg3, #1a1a2e); border:1px solid rgba(255,255,255,.08);
-    border-radius:14px; padding:6px; z-index:55;
-    min-width:220px; max-height:380px; overflow-y:auto;
-    box-shadow:0 12px 40px rgba(0,0,0,.7), 0 0 0 1px rgba(255,255,255,.04);
-    backdrop-filter:blur(20px);
-  }
+  /* ── 3-DOT SHEET OPTIONS ─────────────────────── */
   .td-opt {
     display:flex; align-items:center; gap:12px;
     width:100%; padding:11px 14px; background:none; border:none;
@@ -620,7 +593,7 @@
   }
   .td-opt:hover { background:rgba(255,255,255,.06); }
   .td-opt:active { background:rgba(255,255,255,.1); transform:scale(.97); }
-  .td-opt.liked svg { color:var(--a5, #f59e0b); }
+  .td-opt.liked { color:var(--a5, #f59e0b); }
   .td-opt span { flex-shrink:0; }
   .td-divider { height:1px; background:rgba(255,255,255,.06); margin:4px 8px; }
   .td-sub {

@@ -243,10 +243,12 @@
   max-width: 440px;
   max-height: 84dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: #0d0d1a;
   border: 1px solid rgba(245, 158, 11, 0.22);
   border-radius: 18px;
   padding: 18px;
+  padding-bottom: max(18px, env(safe-area-inset-bottom, 0px));
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7);
 }
 

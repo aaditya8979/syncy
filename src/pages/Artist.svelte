@@ -263,4 +263,16 @@
   .album-year {
     font-size:11px;color:var(--t3);margin-top:2px;
   }
+
+  @media (max-width: 560px) {
+    .artist-hero { height: 240px; }
+    .hero-content { padding: 16px 14px; }
+    .hero-name { font-size: 30px; }
+    .artist-actions { padding: 14px; gap: 10px; }
+    .play-btn { padding: 10px 24px; font-size: 13.5px; }
+    .shuffle-btn { padding: 10px 18px; font-size: 13.5px; }
+    .artist-bio { padding: 0 14px 12px; }
+    .songs-section { padding: 0 4px; }
+    .section-title { padding: 6px 10px 10px; font-size: 16px; }
+  }
 </style>

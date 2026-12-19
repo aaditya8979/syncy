@@ -313,19 +313,53 @@ export async function flushOfflineOutbox(uid = get(user)?.id) {
           body: JSON.stringify(item.payload),
         });
         if (!res.ok) remaining.push(item);
-      } else if (getSyncySessionToken()) {
-        if (!syncyPushed) {
-          await pushSyncyServerLibrary();
-          syncyPushed = true;
+      } else if (item.op === 'like_add') {
+        const ok =
+          (await apiLibraryMutate('/api/library/like', 'POST', { song: item.payload })) ||
+          (await upsertCloudLiked(uid, item.payload));
+        if (!ok) remaining.push(item);
+      } else if (item.op === 'like_del') {
+        const ok =
+          (await apiLibraryMutate(`/api/library/like/${encodeURIComponent(item.payload.id)}`, 'DELETE')) ||
+          (await deleteCloudLiked(uid, item.payload.id));
+        if (!ok) remaining.push(item);
+      } else if (item.op === 'pl_create') {
+        let ok = await apiLibraryMutate('/api/library/playlists', 'POST', { playlist: item.payload });
+        if (!ok) {
+          ok = await createCloudPlaylist(uid, item.payload);
+          if (ok && Array.isArray(item.payload.songs)) {
+            for (let i = 0; i < item.payload.songs.length; i++) {
+              await insertTrackToUserPlaylist(item.payload.id, item.payload.songs[i], i);
+            }
+          }
         }
-      } else {
-        if (item.op === 'like_add') await upsertCloudLiked(uid, item.payload);
-        else if (item.op === 'like_del') await deleteCloudLiked(uid, item.payload.id);
-        else if (item.op === 'pl_create') await createCloudPlaylist(uid, item.payload);
-        else if (item.op === 'pl_delete') await deleteCloudPlaylist(uid, item.payload.id);
-        else if (item.op === 'pl_rename') await renameCloudPlaylist(uid, item.payload.id, item.payload.name);
-        else if (item.op === 'pl_track_add') await insertTrackToUserPlaylist(item.payload.pid, item.payload.song, item.payload.pos);
-        else if (item.op === 'pl_track_del') await removeTrackFromCloudPlaylist(item.payload.pid, item.payload.songId);
+        if (!ok) remaining.push(item);
+      } else if (item.op === 'pl_delete') {
+        const ok =
+          (await apiLibraryMutate(`/api/library/playlists/${encodeURIComponent(item.payload.id)}`, 'DELETE')) ||
+          (await deleteCloudPlaylist(uid, item.payload.id));
+        if (!ok) remaining.push(item);
+      } else if (item.op === 'pl_rename') {
+        const ok =
+          (await apiLibraryMutate(`/api/library/playlists/${encodeURIComponent(item.payload.id)}`, 'PATCH', {
+            name: item.payload.name,
+          })) || (await renameCloudPlaylist(uid, item.payload.id, item.payload.name));
+        if (!ok) remaining.push(item);
+      } else if (item.op === 'pl_track_add') {
+        const ok =
+          (await apiLibraryMutate(
+            `/api/library/playlists/${encodeURIComponent(item.payload.pid)}/tracks`,
+            'POST',
+            { song: item.payload.song, position: item.payload.pos }
+          )) || (await insertTrackToUserPlaylist(item.payload.pid, item.payload.song, item.payload.pos));
+        if (!ok) remaining.push(item);
+      } else if (item.op === 'pl_track_del') {
+        const ok =
+          (await apiLibraryMutate(
+            `/api/library/playlists/${encodeURIComponent(item.payload.pid)}/tracks/${encodeURIComponent(item.payload.songId)}`,
+            'DELETE'
+          )) || (await removeTrackFromCloudPlaylist(item.payload.pid, item.payload.songId));
+        if (!ok) remaining.push(item);
       }
     } catch {
       remaining.push(item);
@@ -362,82 +396,236 @@ export async function reportPlayTelemetry(event) {
   }
 }
 
-async function pullSyncyServerLibrary() {
-  const token = getSyncySessionToken();
-  if (!token) return null;
+async function pullAccountLibrary(uid) {
+  // Always prefer authenticated server API (/api/library backed by Supabase sbAdmin)
   try {
-    const res = await fetch(`${API_BASE}/api/library`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(4000),
+    const token = await getApiAuthToken();
+    if (token) {
+      const res = await fetch(`${API_BASE}/api/library`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.synced || Array.isArray(data?.playlists)) return data;
+      }
+    }
+  } catch {}
+
+  // Fallback directly to browser Supabase client
+  const [cloudLiked, cloudPlaylists] = await Promise.all([
+    fetchCloudLiked(uid),
+    fetchCloudPlaylists(uid),
+  ]);
+  if (Array.isArray(cloudLiked) || Array.isArray(cloudPlaylists)) {
+    return {
+      liked: Array.isArray(cloudLiked) ? cloudLiked : [],
+      playlists: Array.isArray(cloudPlaylists) ? cloudPlaylists : [],
+      synced: true,
+    };
+  }
+  return null;
+}
+
+async function apiLibraryMutate(path, method, body) {
+  try {
+    const token = await getApiAuthToken();
+    if (!token) return false;
+    const res = await fetch(`${API_BASE}${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(6000),
     });
-    return res.ok ? await res.json() : null;
+    if (!res.ok) return false;
+    const d = await res.json().catch(() => ({ ok: true }));
+    return d?.ok !== false;
   } catch {
-    return null;
+    return false;
   }
 }
 
-function pushSyncyServerLibrary() {
-  const token = getSyncySessionToken();
-  if (!token) return;
-  fetch(`${API_BASE}/api/library`, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ liked: get(liked), playlists: get(playlists) }),
-  }).catch(() => {});
+async function runCloudMutation(uid, op, payload) {
+  if (!get(isOnline)) {
+    enqueueOutbox(uid, op, payload);
+    return false;
+  }
+  let ok = false;
+  if (op === 'like_add') {
+    ok =
+      (await apiLibraryMutate('/api/library/like', 'POST', { song: payload })) ||
+      (await upsertCloudLiked(uid, payload));
+  } else if (op === 'like_del') {
+    ok =
+      (await apiLibraryMutate(`/api/library/like/${encodeURIComponent(payload.id)}`, 'DELETE')) ||
+      (await deleteCloudLiked(uid, payload.id));
+  } else if (op === 'pl_create') {
+    ok = await apiLibraryMutate('/api/library/playlists', 'POST', { playlist: payload });
+    if (!ok) {
+      ok = await createCloudPlaylist(uid, payload);
+      if (ok && Array.isArray(payload.songs)) {
+        for (let i = 0; i < payload.songs.length; i++) {
+          await insertTrackToUserPlaylist(payload.id, payload.songs[i], i);
+        }
+      }
+    }
+  } else if (op === 'pl_delete') {
+    ok =
+      (await apiLibraryMutate(`/api/library/playlists/${encodeURIComponent(payload.id)}`, 'DELETE')) ||
+      (await deleteCloudPlaylist(uid, payload.id));
+  } else if (op === 'pl_rename') {
+    ok =
+      (await apiLibraryMutate(`/api/library/playlists/${encodeURIComponent(payload.id)}`, 'PATCH', {
+        name: payload.name,
+      })) || (await renameCloudPlaylist(uid, payload.id, payload.name));
+  } else if (op === 'pl_track_add') {
+    ok =
+      (await apiLibraryMutate(
+        `/api/library/playlists/${encodeURIComponent(payload.pid)}/tracks`,
+        'POST',
+        { song: payload.song, position: payload.pos }
+      )) || (await insertTrackToUserPlaylist(payload.pid, payload.song, payload.pos));
+  } else if (op === 'pl_track_del') {
+    ok =
+      (await apiLibraryMutate(
+        `/api/library/playlists/${encodeURIComponent(payload.pid)}/tracks/${encodeURIComponent(payload.songId)}`,
+        'DELETE'
+      )) || (await removeTrackFromCloudPlaylist(payload.pid, payload.songId));
+  }
+  if (!ok) enqueueOutbox(uid, op, payload);
+  return ok;
+}
+
+let _rtChannel = null;
+let _focusListenerBound = false;
+let _activeLibUid = null;
+let _syncingLib = false;
+
+export async function refreshCloudLibrary(uid = get(user)?.id) {
+  if (!uid || !get(isOnline) || _syncingLib) return;
+  _syncingLib = true;
+  try {
+    // Push any queued offline mutations FIRST so cloud never overwrites fresh local edits
+    await flushOfflineOutbox(uid);
+    const pendingOutbox = lget(key(uid, 'outbox'), []);
+    if (Array.isArray(pendingOutbox) && pendingOutbox.length > 0) return;
+
+    const cloud = await pullAccountLibrary(uid);
+    if (!cloud) return;
+
+    const pinnedMap = new Map((get(playlists) || []).map(p => [String(p.id), !!p.pinned]));
+    const nextLiked = Array.isArray(cloud.liked) ? cloud.liked : [];
+    const nextPls = (Array.isArray(cloud.playlists) ? cloud.playlists : [])
+      .map(p => ({ ...p, pinned: pinnedMap.get(String(p.id)) || false }))
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0));
+
+    liked.set(nextLiked);
+    lset(key(uid, 'liked'), nextLiked);
+    playlists.set(nextPls);
+    lset(key(uid, 'playlists'), nextPls);
+  } catch {}
+  finally {
+    _syncingLib = false;
+  }
+}
+
+function bindLibraryRealtime(uid) {
+  if (typeof window === 'undefined') return;
+  if (!_focusListenerBound) {
+    _focusListenerBound = true;
+    window.addEventListener('focus', () => refreshCloudLibrary());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') refreshCloudLibrary();
+    });
+  }
+  if (_activeLibUid === uid && _rtChannel) return;
+  _activeLibUid = uid;
+  try {
+    if (_rtChannel) {
+      sb.removeChannel(_rtChannel);
+      _rtChannel = null;
+    }
+    _rtChannel = sb
+      .channel(`syncy-lib-${uid}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'liked_songs', filter: `user_id=eq.${uid}` }, () => {
+        refreshCloudLibrary(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'playlists', filter: `user_id=eq.${uid}` }, () => {
+        refreshCloudLibrary(uid);
+      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'playlist_tracks' }, () => {
+        refreshCloudLibrary(uid);
+      })
+      .subscribe();
+  } catch {}
 }
 
 export async function initLibrary(uid) {
+  if (!uid) return;
   const localLiked = lget(key(uid, 'liked'), []);
   const localPlaylists = lget(key(uid, 'playlists'), []);
   const localDownloads = lget(key(uid, 'downloads'), {});
   const localRecent = lget(key(uid, 'recent'), []);
 
+  // Show cached library instantaneously for offline UX, then reconcile with account cloud DB
   liked.set(localLiked);
   playlists.set(localPlaylists);
   downloads.set(localDownloads);
   recentPlayed.set(localRecent);
 
-  // Pull & merge cloud library (Supabase OR Syncy Server fallback)
+  bindLibraryRealtime(uid);
+
+  if (!get(isOnline)) return;
+
   try {
-    const token = getSyncySessionToken();
-    const serverLib = token ? await pullSyncyServerLibrary() : null;
-    const [cloudLiked, cloudPlaylists] = serverLib
-      ? [serverLib.liked || [], serverLib.playlists || []]
-      : await Promise.all([fetchCloudLiked(uid), fetchCloudPlaylists(uid)]);
+    await flushOfflineOutbox(uid);
+    const cloud = await pullAccountLibrary(uid);
+    if (!cloud) return;
 
-    if (Array.isArray(cloudLiked)) {
-      const seen = new Set(cloudLiked.map(s => String(s.id)));
-      const missingLocal = localLiked.filter(s => !seen.has(String(s.id)));
-      if (!token) {
-        for (const s of missingLocal) upsertCloudLiked(uid, s);
-      }
-      const mergedLiked = [...cloudLiked, ...missingLocal];
-      liked.set(mergedLiked);
-      lset(key(uid, 'liked'), mergedLiked);
-    }
+    const cloudLiked = Array.isArray(cloud.liked) ? cloud.liked : [];
+    const cloudPls = Array.isArray(cloud.playlists) ? cloud.playlists : [];
 
-    if (Array.isArray(cloudPlaylists)) {
-      const byId = new Map(cloudPlaylists.map(p => [p.id, p]));
+    // One-time migration if this device had local items created before cloud sync existed
+    const seenLikeIds = new Set(cloudLiked.map(s => String(s.id)));
+    const missingLocalLikes = localLiked.filter(s => s?.id && !seenLikeIds.has(String(s.id)));
+    const migratedFlag = lget(key(uid, 'migrated_v8'), false);
+    if (!migratedFlag && (missingLocalLikes.length > 0 || localPlaylists.length > 0)) {
+      const cloudPlIds = new Set(cloudPls.map(p => String(p.id)));
+      for (const s of missingLocalLikes) await runCloudMutation(uid, 'like_add', s);
       for (const lp of localPlaylists) {
-        if (!byId.has(lp.id)) {
-          byId.set(lp.id, lp);
-          if (!token) {
-            createCloudPlaylist(uid, lp).then(ok => {
-              if (ok) lp.songs?.forEach((s, idx) => insertTrackToUserPlaylist(lp.id, s, idx));
-            });
-          }
+        if (lp?.id && !cloudPlIds.has(String(lp.id))) {
+          await runCloudMutation(uid, 'pl_create', lp);
         }
       }
-      const mergedPls = [...byId.values()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0));
-      playlists.set(mergedPls);
-      lset(key(uid, 'playlists'), mergedPls);
+      lset(key(uid, 'migrated_v8'), true);
+      const after = await pullAccountLibrary(uid);
+      if (after) {
+        liked.set(after.liked || []);
+        lset(key(uid, 'liked'), after.liked || []);
+        const pinnedMap = new Map(localPlaylists.map(p => [String(p.id), !!p.pinned]));
+        const sortedPls = (after.playlists || [])
+          .map(p => ({ ...p, pinned: pinnedMap.get(String(p.id)) || false }))
+          .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0));
+        playlists.set(sortedPls);
+        lset(key(uid, 'playlists'), sortedPls);
+        return;
+      }
     }
 
-    if (token) pushSyncyServerLibrary();
-    await flushOfflineOutbox(uid);
+    // Cloud account is strictly authoritative across all devices
+    const pinnedMap = new Map(localPlaylists.map(p => [String(p.id), !!p.pinned]));
+    const sortedPls = cloudPls
+      .map(p => ({ ...p, pinned: pinnedMap.get(String(p.id)) || false }))
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0));
+
+    liked.set(cloudLiked);
+    lset(key(uid, 'liked'), cloudLiked);
+    playlists.set(sortedPls);
+    lset(key(uid, 'playlists'), sortedPls);
+    lset(key(uid, 'migrated_v8'), true);
   } catch {}
 }
 
@@ -467,13 +655,7 @@ export function toggleLike(song) {
     lset(key(uid, 'liked'), next);
     return next;
   });
-  if (!get(isOnline)) {
-    enqueueOutbox(uid, isNowLiked ? 'like_add' : 'like_del', isNowLiked ? clean : { id: clean.id });
-    return;
-  }
-  if (getSyncySessionToken()) pushSyncyServerLibrary();
-  else if (isNowLiked) upsertCloudLiked(uid, clean);
-  else deleteCloudLiked(uid, clean.id);
+  runCloudMutation(uid, isNowLiked ? 'like_add' : 'like_del', isNowLiked ? clean : { id: clean.id });
 }
 
 export const isLiked = songId => get(liked).some(s => String(s.id) === String(songId));
@@ -488,9 +670,7 @@ export function createPlaylist(name) {
     lset(key(uid, 'playlists'), n);
     return n;
   });
-  if (!get(isOnline)) enqueueOutbox(uid, 'pl_create', pl);
-  else if (getSyncySessionToken()) pushSyncyServerLibrary();
-  else createCloudPlaylist(uid, pl);
+  runCloudMutation(uid, 'pl_create', pl);
   return pl.id;
 }
 
@@ -516,18 +696,7 @@ export async function saveCollectionAsPlaylist(name, songsList = []) {
     lset(key(uid, 'playlists'), n);
     return n;
   });
-  if (!get(isOnline)) {
-    enqueueOutbox(uid, 'pl_create', pl);
-  } else if (getSyncySessionToken()) {
-    pushSyncyServerLibrary();
-  } else {
-    const ok = await createCloudPlaylist(uid, pl);
-    if (ok) {
-      for (let i = 0; i < cleanSongs.length; i++) {
-        await insertTrackToUserPlaylist(pl.id, cleanSongs[i], i);
-      }
-    }
-  }
+  await runCloudMutation(uid, 'pl_create', pl);
   return pl.id;
 }
 
@@ -539,9 +708,7 @@ export function deletePlaylist(id) {
     lset(key(uid, 'playlists'), n);
     return n;
   });
-  if (!get(isOnline)) enqueueOutbox(uid, 'pl_delete', { id });
-  else if (getSyncySessionToken()) pushSyncyServerLibrary();
-  else deleteCloudPlaylist(uid, id);
+  runCloudMutation(uid, 'pl_delete', { id });
 }
 
 export function renamePlaylist(id, name) {
@@ -553,9 +720,7 @@ export function renamePlaylist(id, name) {
     lset(key(uid, 'playlists'), n);
     return n;
   });
-  if (!get(isOnline)) enqueueOutbox(uid, 'pl_rename', { id, name: cleanName });
-  else if (getSyncySessionToken()) pushSyncyServerLibrary();
-  else renameCloudPlaylist(uid, id, cleanName);
+  runCloudMutation(uid, 'pl_rename', { id, name: cleanName });
 }
 
 export function togglePinPlaylist(id) {
@@ -568,7 +733,6 @@ export function togglePinPlaylist(id) {
     lset(key(uid, 'playlists'), n);
     return n;
   });
-  if (getSyncySessionToken() && get(isOnline)) pushSyncyServerLibrary();
 }
 
 export async function addSongToPlaylist(pid, song) {
@@ -599,9 +763,7 @@ export async function addSongToPlaylist(pid, song) {
   });
 
   if (wasAdded) {
-    if (!get(isOnline)) enqueueOutbox(uid, 'pl_track_add', { pid, song: clean, pos: nextPos });
-    else if (getSyncySessionToken()) pushSyncyServerLibrary();
-    else insertTrackToUserPlaylist(pid, clean, nextPos);
+    await runCloudMutation(uid, 'pl_track_add', { pid, song: clean, pos: nextPos });
   }
   return wasAdded;
 }
@@ -616,9 +778,7 @@ export function removeSongFromPlaylist(pid, songId) {
     lset(key(uid, 'playlists'), n);
     return n;
   });
-  if (!get(isOnline)) enqueueOutbox(uid, 'pl_track_del', { pid, songId });
-  else if (getSyncySessionToken()) pushSyncyServerLibrary();
-  else removeTrackFromCloudPlaylist(pid, songId);
+  runCloudMutation(uid, 'pl_track_del', { pid, songId });
 }
 
 // ─── Downloads / offline ──────────────────────────────────────────────────────

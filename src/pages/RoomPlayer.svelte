@@ -473,4 +473,9 @@
   }
   .poll-popup-btn:hover { border-color:var(--a5);background:rgba(245,158,11,.06); }
   @keyframes blink { 0%,100% { opacity:1; } 50% { opacity:.3; } }
+
+  @media (max-width: 560px) {
+    .rp-content { padding: 4px 6px; }
+    .s-idx { display: none; }
+  }
 </style>
