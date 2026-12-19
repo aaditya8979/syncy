@@ -7,6 +7,8 @@ export const searchState = writable({
   omniArtists: [],
   omniAlbums: [],
   omniPlaylists: [],
+  movieSoundtrack: null,
+  movieExpanded: false,
   trending: [],
   trendingLoaded: false,
   catImages: {},
@@ -23,8 +25,9 @@ export function resetSearchQuery() {
     omniArtists: [],
     omniAlbums: [],
     omniPlaylists: [],
+    movieSoundtrack: null,
+    movieExpanded: false,
     activeTab: 'all',
     scrollTop: 0,
   }));
 }
-

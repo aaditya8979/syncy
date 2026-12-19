@@ -46,12 +46,25 @@ export function bitrateMap(urls) {
   return map;
 }
 
+export function extractMovieName(title = '', album = '') {
+  const mTitle = String(title || '').match(/\(From\s+["'“]([^"'”]+)["'”]\)/i);
+  if (mTitle?.[1]) return cleanText(mTitle[1]);
+  const a = cleanText(album || '');
+  if (!a) return '';
+  if (/best of|all time|collection|top \d+|hits of|superhits|jukebox|evergreen hits/i.test(a)) {
+    return '';
+  }
+  return a;
+}
+
 export function normalizeSaavnSong(s) {
   if (!s?.id) return null;
   const rawUrls = s.downloadUrl ?? s.download_url;
   const url = bestUrl(rawUrls);
   const title = cleanText(s.name ?? s.title ?? '');
   if (!title) return null;
+  const rawAlbumName = cleanText(s.album?.name ?? (typeof s.album === 'string' ? s.album : '') ?? '');
+  const rawAlbumId = String(s.album?.id ?? s.album_id ?? '');
   return {
     id: `jio-${s.id}`,
     title,
@@ -62,7 +75,8 @@ export function normalizeSaavnSong(s) {
         s.subtitle ??
         'Unknown'
     ),
-    album: cleanText(s.album?.name ?? s.album ?? ''),
+    album: rawAlbumName,
+    albumId: rawAlbumId,
     url,
     urls: bitrateMap(rawUrls),
     coverUrl: bestImg(s.image),
@@ -102,7 +116,7 @@ export function getMirrorStatus() {
  * Queries Saavn mirrors sequentially with fast timeout + automatic failover.
  * Handles subtle route differences between saavn.sumit.co and older saavn.dev mirrors.
  */
-export async function fetchSaavnJson(routePaths, timeoutMs = 3500) {
+export async function fetchSaavnJson(routePaths, timeoutMs = 6000) {
   const paths = Array.isArray(routePaths) ? routePaths : [routePaths];
   const mirrors = getOrderedMirrors();
 
@@ -115,8 +129,8 @@ export async function fetchSaavnJson(routePaths, timeoutMs = 3500) {
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const json = await res.json();
-        if (json?.success === false) {
-          throw new Error(json?.message || 'Upstream returned success=false');
+        if (json?.success === false || json?.status === 'FAILED' || !json?.data) {
+          throw new Error(json?.message || 'Upstream returned failure');
         }
         const prev = mirrorHealth.get(base) || {};
         mirrorHealth.set(base, {
@@ -127,11 +141,14 @@ export async function fetchSaavnJson(routePaths, timeoutMs = 3500) {
         return { data: json, mirror: base };
       } catch (err) {
         const prev = mirrorHealth.get(base) || {};
-        mirrorHealth.set(base, {
-          degradedUntil: Date.now() + 45_000,
-          lastError: err.message,
-          okCount: prev.okCount || 0,
-        });
+        const isHttp400 = String(err.message || '').includes('HTTP 400');
+        if (!isHttp400) {
+          mirrorHealth.set(base, {
+            degradedUntil: Date.now() + 120_000,
+            lastError: err.message,
+            okCount: prev.okCount || 0,
+          });
+        }
       }
     }
   }
@@ -246,16 +263,16 @@ export async function saavnGetSongDetails(songId) {
 
 export async function saavnGetCollection(type, id) {
   const collType = type === 'albums' || type === 'album' ? 'albums' : 'playlists';
-  const res = await fetchSaavnJson(`/${collType}?id=${encodeURIComponent(id)}&limit=100`);
+  const res = await fetchSaavnJson(`/${collType}?id=${encodeURIComponent(id)}`, 8000);
   if (!res) return null;
   const d = res.data?.data ?? {};
   const songs = (d.songs ?? []).map(normalizeSaavnSong).filter(s => s && s.url);
   return {
     id: String(d.id ?? id),
     title: cleanText(d.name ?? d.title ?? ''),
-    subtitle: cleanText(d.description ?? ''),
+    subtitle: cleanText(d.description ?? d.primaryArtists ?? ''),
     coverUrl: bestImg(d.image),
-    songCount: Number(d.songCount ?? songs.length) || songs.length,
+    songCount: songs.length || Number(d.songCount ?? 0) || 0,
     songs,
     year: String(d.year ?? d.releaseDate ?? '').slice(0, 4),
     artist: cleanText(

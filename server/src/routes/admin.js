@@ -171,7 +171,7 @@ export async function registerAdminRoutes(app) {
     if (songs.length === 0) return reply.code(400).send({ error: 'Add at least 1 song to publish a playlist' });
 
     const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32).replace(/(^-|-$)/g, '') || 'playlist';
-    const plId = body.id ? String(body.id) : `syncy-pl-${slug}-${crypto.randomBytes(3).toString('hex')}`;
+    const plId = body.id ? String(body.id) : `syncy-custom-pl-${slug}-${crypto.randomBytes(3).toString('hex')}`;
     const finalCover = coverUrl || songs.find(s => s.coverUrl)?.coverUrl || '';
 
     const coll = {

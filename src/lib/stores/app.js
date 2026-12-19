@@ -260,6 +260,7 @@ export function sanitizeSong(song) {
     title: song.title ?? 'Unknown',
     artist: song.artist ?? 'Unknown Artist',
     album: song.album ?? '',
+    albumId: song.albumId ? String(song.albumId) : '',
     coverUrl: cover,
     duration: song.duration ?? 0,
     url: song.url ?? '',
@@ -490,6 +491,43 @@ export function createPlaylist(name) {
   if (!get(isOnline)) enqueueOutbox(uid, 'pl_create', pl);
   else if (getSyncySessionToken()) pushSyncyServerLibrary();
   else createCloudPlaylist(uid, pl);
+  return pl.id;
+}
+
+export async function saveCollectionAsPlaylist(name, songsList = []) {
+  const uid = get(user)?.id;
+  if (!uid || !name?.trim() || !Array.isArray(songsList) || songsList.length === 0) return null;
+  const cleanSongs = [];
+  const seen = new Set();
+  for (const s of songsList) {
+    if (!s?.id || seen.has(String(s.id))) continue;
+    seen.add(String(s.id));
+    cleanSongs.push(sanitizeSong(s));
+  }
+  const pl = {
+    id: crypto.randomUUID(),
+    name: name.trim(),
+    songs: cleanSongs,
+    pinned: false,
+    createdAt: Date.now(),
+  };
+  playlists.update(ps => {
+    const n = [pl, ...ps].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || (b.createdAt || 0) - (a.createdAt || 0));
+    lset(key(uid, 'playlists'), n);
+    return n;
+  });
+  if (!get(isOnline)) {
+    enqueueOutbox(uid, 'pl_create', pl);
+  } else if (getSyncySessionToken()) {
+    pushSyncyServerLibrary();
+  } else {
+    const ok = await createCloudPlaylist(uid, pl);
+    if (ok) {
+      for (let i = 0; i < cleanSongs.length; i++) {
+        await insertTrackToUserPlaylist(pl.id, cleanSongs[i], i);
+      }
+    }
+  }
   return pl.id;
 }
 

@@ -148,7 +148,9 @@ export async function searchMusic(query) {
 export const searchJioSaavn = searchMusic;
 
 export async function searchAll(query) {
-  if (!query?.trim()) return { songs: [], artists: [], albums: [], playlists: [], topQuery: null };
+  if (!query?.trim()) {
+    return { songs: [], artists: [], albums: [], playlists: [], movieSoundtrack: null, topQuery: null };
+  }
   try {
     const q = encodeURIComponent(query.trim());
     const data = await fetchJsonWithOfflineCache(`/api/search?q=${q}`, `api:search:${q.toLowerCase()}`);
@@ -157,11 +159,17 @@ export async function searchAll(query) {
       artists: data.artists || [],
       albums: data.albums || [],
       playlists: data.playlists || [],
+      movieSoundtrack: data.movieSoundtrack
+        ? {
+            ...data.movieSoundtrack,
+            songs: (data.movieSoundtrack.songs || []).map(resolveSongStream),
+          }
+        : null,
       topQuery: null,
     };
   } catch (e) {
     console.warn('[SyncyAPI/searchAll]', e.message);
-    return { songs: [], artists: [], albums: [], playlists: [], topQuery: null };
+    return { songs: [], artists: [], albums: [], playlists: [], movieSoundtrack: null, topQuery: null };
   }
 }
 

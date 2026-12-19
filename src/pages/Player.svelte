@@ -181,6 +181,18 @@
       <div class="song-info">
         <div class="si-title">{$currentSong?.title ?? 'Nothing playing'}</div>
         <div class="si-artist">{$currentSong?.artist ?? 'Search & add songs to play'}</div>
+        {#if $currentSong?.album}
+          <div style="margin-top:6px;display:flex;align-items:center;justify-content:center">
+            <button class="chip" style="font-size:11px;padding:3px 10px"
+              on:click={() => {
+                if ($currentSong.albumId) navigateTo('collection', $currentSong.albumId, 'albums');
+                else navigateTo('search');
+              }}>
+              <Icon name="music" size={11} />
+              <span>Movie / Album: {$currentSong.album}</span>
+            </button>
+          </div>
+        {/if}
         {#if $currentSong?.source}
           <span class="src-pill {$currentSong.source}" style="margin-top:8px;display:inline-flex">{$currentSong.source}</span>
         {/if}

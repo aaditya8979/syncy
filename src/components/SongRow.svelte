@@ -1,7 +1,8 @@
 <script>
   import { createEventDispatcher } from 'svelte';
   import { playing, currentSong, addToQueue, playNow, playNext, startRadio } from '$lib/stores/player.js';
-  import { liked, playlists, showToast, addSongToPlaylist, toggleLike, page, downloadTrack, downloads, shareItem } from '$lib/stores/app.js';
+  import { liked, playlists, showToast, addSongToPlaylist, toggleLike, page, navigateTo, downloadTrack, downloads, shareItem } from '$lib/stores/app.js';
+  import { searchState } from '$lib/stores/search.js';
   import Icon from './Icon.svelte';
 
   export let song;
@@ -26,6 +27,15 @@
   $: isLiked     = $liked.some(s => String(s.id) === String(song.id));
   $: isDownloaded = String(song.id) in $downloads || song.id in $downloads;
   const fmt      = s => s > 0 ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '';
+  $: showMovieLine = !!(song?.album && song.album.trim() && song.album.trim().toLowerCase() !== String(song.title || '').trim().toLowerCase());
+  function openMovieAlbum() {
+    if (song.albumId) {
+      navigateTo('collection', song.albumId, 'albums');
+    } else if (song.album) {
+      searchState.update(s => ({ ...s, q: song.album, lastFetchedQuery: '' }));
+      navigateTo('search');
+    }
+  }
 
   // ── Advanced Gesture: Tap = Queue, Long Press = Play, Swipe Right = Queue ─
   function handlePointerDown(e) {
@@ -149,7 +159,7 @@
     </div>
   {/if}
 
-  <!-- Title + artist -->
+  <!-- Title + artist + movie/album -->
   <div class="s-meta">
     <div class="s-title" class:on={active}>{song.title}</div>
     <div class="s-artist">
@@ -158,6 +168,18 @@
         <span class="src-pill {song.source}">{song.source}</span>
       {/if}
     </div>
+    {#if showMovieLine}
+      <button
+        class="s-movie"
+        on:pointerdown|stopPropagation
+        on:pointerup|stopPropagation
+        on:click|stopPropagation={openMovieAlbum}
+        title="Open full Movie / Album soundtrack"
+      >
+        <Icon name="music" size={10} />
+        <span>Movie / Album: {song.album}</span>
+      </button>
+    {/if}
   </div>
 
   {#if !compact && song.duration > 0}
@@ -296,6 +318,12 @@
   }
   .pl-opt:hover { background:var(--sur); }
   .pl-opt-name { flex:1;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+  .s-movie {
+    display:inline-flex;align-items:center;gap:4px;margin-top:2px;padding:1px 0;
+    font-size:10.5px;color:var(--a6);opacity:0.86;max-width:100%;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left;
+  }
+  .s-movie:hover { opacity:1;text-decoration:underline; }
   .ibtn.downloaded { color: var(--g); }
   .ibtn.downloaded:hover { background: rgba(34,197,94,.12); }
 </style>

@@ -4,10 +4,11 @@
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { searchMusic, searchJioSaavn, searchAll } from '$lib/services/musicApi.js';
-  import { queue, playing, playNow, addToQueue } from '$lib/stores/player.js';
-  import { toggleLike, addSongToPlaylist, downloadTrack, showToast, page, navigateTo } from '$lib/stores/app.js';
+  import { queue, playing, playNow, playPlaylist, addToQueue } from '$lib/stores/player.js';
+  import { toggleLike, addSongToPlaylist, saveCollectionAsPlaylist, downloadTrack, showToast, page, navigateTo } from '$lib/stores/app.js';
   import { searchState, resetSearchQuery } from '$lib/stores/search.js';
   import SongRow from '../components/SongRow.svelte';
+  import Icon from '../components/Icon.svelte';
 
   const BROWSE = [
     { label: 'Bollywood', color: '#be185d', q: 'bollywood hits 2024' },
@@ -38,6 +39,8 @@
   $: omniArtists = $searchState.omniArtists;
   $: omniAlbums = $searchState.omniAlbums;
   $: omniPlaylists = $searchState.omniPlaylists;
+  $: movieSoundtrack = $searchState.movieSoundtrack;
+  $: movieExpanded = $searchState.movieExpanded;
   $: trending = $searchState.trending;
   $: catImages = $searchState.catImages;
   $: activeTab = $searchState.activeTab;
@@ -48,7 +51,7 @@
     clearTimeout(timer);
 
     if (!trimmed) {
-      if ($searchState.lastFetchedQuery !== '' || $searchState.results.length > 0) {
+      if ($searchState.lastFetchedQuery !== '' || $searchState.results.length > 0 || $searchState.movieSoundtrack) {
         searchState.update(s => ({
           ...s,
           lastFetchedQuery: '',
@@ -56,6 +59,8 @@
           omniArtists: [],
           omniAlbums: [],
           omniPlaylists: [],
+          movieSoundtrack: null,
+          movieExpanded: false,
         }));
       }
       loading = false;
@@ -63,17 +68,16 @@
       loading = true;
       timer = setTimeout(async () => {
         try {
-          const [songResults, allResults] = await Promise.all([
-            searchMusic(trimmed),
-            searchAll(trimmed),
-          ]);
+          const allResults = await searchAll(trimmed);
           searchState.update(s => ({
             ...s,
             lastFetchedQuery: trimmed,
-            results: songResults,
+            results: allResults.songs ?? [],
             omniArtists: allResults.artists ?? [],
             omniAlbums: allResults.albums ?? [],
             omniPlaylists: allResults.playlists ?? [],
+            movieSoundtrack: allResults.movieSoundtrack ?? null,
+            movieExpanded: false,
           }));
         } catch {
           searchState.update(s => ({
@@ -83,11 +87,13 @@
             omniArtists: [],
             omniAlbums: [],
             omniPlaylists: [],
+            movieSoundtrack: null,
+            movieExpanded: false,
           }));
         } finally {
           loading = false;
         }
-      }, 360);
+      }, 340);
     } else {
       loading = false;
     }
@@ -137,6 +143,12 @@
     q = '';
     resetSearchQuery();
     inp?.focus();
+  }
+
+  async function saveMovieSoundtrackPlaylist(mov) {
+    if (!mov?.songs?.length) return;
+    await saveCollectionAsPlaylist(`${mov.title} — Movie Soundtrack`, mov.songs);
+    showToast(`Saved "${mov.title}" (${mov.songs.length} songs) to Your Library`);
   }
 
   function onPlay(e) {
@@ -247,12 +259,64 @@
         </div>
       </div>
 
-    {:else if !loading && results.length === 0 && omniArtists.length === 0 && omniAlbums.length === 0}
+    {:else if !loading && results.length === 0 && omniArtists.length === 0 && omniAlbums.length === 0 && !movieSoundtrack}
       <div style="padding:48px 24px;text-align:center;color:var(--t3)" in:fade={{ duration:200 }}>
         <div style="font-size:14px">No results for "{q}"</div>
         <div style="font-size:12px;margin-top:6px">Try different keywords</div>
       </div>
     {:else}
+      <!-- Specialized Movie Soundtrack Playlist Card (Direct Movie Search OR Other Songs From Song's Movie) -->
+      {#if movieSoundtrack && movieSoundtrack.songs?.length > 0 && (activeTab === 'all' || activeTab === 'playlists' || activeTab === 'albums')}
+        <div class="movie-box" in:fly={{ y: 8, duration: 220 }}>
+          <div class="movie-hdr">
+            {#if movieSoundtrack.coverUrl}
+              <img src={movieSoundtrack.coverUrl} alt="" class="movie-art" />
+            {/if}
+            <div style="flex:1;min-width:0">
+              <div class="movie-kicker">
+                <Icon name="music" size={11} />
+                <span>{movieSoundtrack.matchedBy === 'movie' ? 'MOVIE SOUNDTRACK PLAYLIST' : 'MORE SONGS FROM THIS MOVIE'}</span>
+              </div>
+              <div class="movie-title">{movieSoundtrack.title} {movieSoundtrack.year ? `(${movieSoundtrack.year})` : ''}</div>
+              <div class="movie-sub">
+                {movieSoundtrack.songs.length} tracks · {movieSoundtrack.artist || 'Complete Movie Soundtrack'}
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:10px">
+                <button class="btn-primary" style="padding:7px 14px;font-size:11.5px"
+                  on:click={() => { playPlaylist(movieSoundtrack.songs, 0); page.set('player'); }}>
+                  <Icon name="play" size={11} />
+                  <span>Play Movie Mix</span>
+                </button>
+                <button class="chip on" style="padding:6px 12px;font-size:11.5px"
+                  on:click={() => saveMovieSoundtrackPlaylist(movieSoundtrack)}>
+                  <Icon name="plus" size={11} />
+                  <span>Save Playlist</span>
+                </button>
+                {#if movieSoundtrack.id && !String(movieSoundtrack.id).startsWith('movie-')}
+                  <button class="chip" style="padding:6px 12px;font-size:11.5px"
+                    on:click={() => navigateTo('collection', movieSoundtrack.id, 'albums')}>
+                    Full Album
+                  </button>
+                {/if}
+              </div>
+            </div>
+          </div>
+
+          <div class="movie-tracks">
+            {#each (movieExpanded ? movieSoundtrack.songs : movieSoundtrack.songs.slice(0, 6)) as ms, idx (ms.id)}
+              <SongRow song={ms} index={idx + 1}
+                on:play={onPlay} on:like={onLike} on:download={onDL} on:addtopl={onAddPL}
+              />
+            {/each}
+            {#if movieSoundtrack.songs.length > 6}
+              <button class="chip" style="width:100%;margin-top:8px;padding:7px;font-size:11.5px"
+                on:click={() => searchState.update(s => ({ ...s, movieExpanded: !s.movieExpanded }))}>
+                {movieExpanded ? 'Show fewer movie tracks' : `Show all ${movieSoundtrack.songs.length} songs in ${movieSoundtrack.title}`}
+              </button>
+            {/if}
+          </div>
+        </div>
+      {/if}
       <!-- Artists (circular) -->
       {#if omniArtists.length > 0 && (activeTab === 'all' || activeTab === 'artists')}
         <div class="browse-heading" style="font-size:16px">Artists</div>
@@ -448,5 +512,23 @@
   .omni-sub {
     font-size:11px;color:var(--t3);
     overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:2px;
+  }
+  .movie-box {
+    margin-top:14px;padding:14px;border-radius:16px;
+    background:linear-gradient(135deg, rgba(245,158,11,0.12), rgba(16,16,32,0.94));
+    border:1px solid rgba(245,158,11,0.3);
+  }
+  .movie-hdr { display:flex;gap:14px;align-items:flex-start; }
+  .movie-art { width:84px;height:84px;border-radius:12px;object-fit:cover;flex-shrink:0;box-shadow:0 8px 24px rgba(0,0,0,0.5); }
+  .movie-kicker {
+    display:inline-flex;align-items:center;gap:5px;
+    font-family:var(--fm);font-size:9.5px;font-weight:700;letter-spacing:0.1em;color:var(--a6);
+  }
+  .movie-title { font-family:var(--fn);font-size:18px;font-weight:800;color:var(--t1);margin-top:3px;line-height:1.2; }
+  .movie-sub { font-size:11.5px;color:var(--t2);margin-top:3px; }
+  .movie-tracks { margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.08); }
+  @media (max-width:480px) {
+    .movie-hdr { flex-direction:column; }
+    .movie-art { width:72px;height:72px; }
   }
 </style>

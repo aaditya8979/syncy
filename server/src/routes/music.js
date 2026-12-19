@@ -30,6 +30,7 @@ import {
   saavnGetSongDetails,
   saavnGetCollection,
   saavnGetArtistDetails,
+  extractMovieName,
   cleanText,
   getMirrorStatus,
 } from '../upstreams/saavn.js';
@@ -144,17 +145,52 @@ export async function registerMusicRoutes(app) {
     return { playlists, total: playlists.length };
   });
 
-  // ── Unified Search (Live Multi-Mirror -> Jamendo -> Persistent DB Fallback) ─
+  // ── Unified Search (Live Multi-Mirror -> Jamendo -> Persistent DB + Movie Soundtrack) ─
+  function scoreMovieAlbum(albTitle, queryLow) {
+    const cleanA = String(albTitle || '').toLowerCase().trim();
+    if (!cleanA || !queryLow) return -999;
+    let score = 0;
+    if (cleanA === queryLow) score += 120;
+    else if (cleanA.startsWith(queryLow)) score += 65;
+    else if (cleanA.includes(queryLow)) score += 45;
+    if (
+      /\b(lofi|flip|remix|slowed|reverb|karaoke|instrumental|tribute|cover|pocket cinema|unplugged|bgm)\b/i.test(cleanA) &&
+      !/\b(lofi|remix|unplugged)\b/i.test(queryLow)
+    ) {
+      score -= 55;
+    }
+    if (/best of|all time|collection|hits of|superhits|jukebox|evergreen hits/i.test(cleanA)) {
+      score -= 65;
+    }
+    if (/\s+-\s+/.test(cleanA) && !/\s+-\s+/.test(queryLow) && !cleanA.startsWith(queryLow)) {
+      score -= 35;
+    }
+    return score;
+  }
+
+  async function loadHydratedAlbum(id) {
+    if (!id) return null;
+    const cached = getCollectionById(id) || (await fetchCollectionFromSupabase(id));
+    if (cached?.songs?.length > 1) return cached;
+    const live = await saavnGetCollection('albums', id).catch(() => null);
+    if (live?.songs?.length > 0) {
+      upsertCollection({ ...live, type: 'albums' }, { moodTag: 'all' });
+      return live;
+    }
+    return cached?.songs?.length ? cached : null;
+  }
+
   app.get('/api/search', async (req) => {
     const q = String(req.query?.q || req.query?.query || '').trim();
     if (!q) {
-      return { songs: [], artists: [], albums: [], playlists: [], source: 'empty' };
+      return { songs: [], artists: [], albums: [], playlists: [], movieSoundtrack: null, source: 'empty' };
     }
 
-    const [songRes, allRes, liveArtists] = await Promise.all([
+    const [songRes, allRes, liveArtists, liveAlbums] = await Promise.all([
       saavnSearchSongs(q, 35),
       saavnSearchAll(q),
       saavnSearchArtists(q, 10),
+      saavnSearchAlbums(q, 8),
     ]);
 
     let songs = songRes.songs || [];
@@ -169,17 +205,22 @@ export async function registerMusicRoutes(app) {
       seenArtistNames.add(nKey);
       artists.push(a);
     }
-    let albums = allRes?.albums || [];
+
+    let albums = [];
+    const seenAlbIds = new Set();
+    for (const a of [...(liveAlbums || []), ...(allRes?.albums || [])]) {
+      if (!a?.id || !a?.title || seenAlbIds.has(String(a.id))) continue;
+      seenAlbIds.add(String(a.id));
+      albums.push(a);
+    }
     let playlists = allRes?.playlists || [];
     let source = songRes.mirror ? 'live-saavn' : 'db-cache';
 
-    // Persist any live songs found and notify sync engine that upstream is alive
     if (songs.length > 0) {
       upsertSongs(songs);
       if (songRes.mirror) notifyUpstreamAlive();
     }
 
-    // Merge extra song stubs from searchAll if primary songs list is sparse
     if (songs.length === 0 && allRes?.songs?.length > 0) {
       const resolved = allRes.songs.filter(s => s.url);
       if (resolved.length > 0) {
@@ -188,7 +229,6 @@ export async function registerMusicRoutes(app) {
       }
     }
 
-    // Fallback to Jamendo if Saavn mirrors are down or empty
     if (songs.length === 0) {
       const jmdo = await searchJamendo(q, 15);
       if (jmdo.length > 0) {
@@ -198,7 +238,6 @@ export async function registerMusicRoutes(app) {
       }
     }
 
-    // Fallback to Syncy SQLite DB -> Supabase Postgres Cache if all upstreams are dead/offline
     if (songs.length === 0) {
       songs = searchCachedSongs(q, 30);
       if (songs.length === 0) {
@@ -230,11 +269,95 @@ export async function registerMusicRoutes(app) {
       }
     }
 
+    // Resolve specialized Movie Soundtrack Playlist (either direct Movie search or from top matching song's movie)
+    let movieSoundtrack = null;
+    try {
+      const qLow = q.toLowerCase();
+      const topRealMovieSong = songs.find(s => s.albumId && extractMovieName('', s.album));
+      const topSongTitleLow = String(topRealMovieSong?.title || '')
+        .toLowerCase()
+        .replace(/\s*\([^)]*\)/g, '')
+        .trim();
+      const queryMatchesSongTitle = Boolean(
+        topSongTitleLow && (topSongTitleLow === qLow || (qLow.length >= 6 && topSongTitleLow.includes(qLow)))
+      );
+      const topSongAlbumLow = String(topRealMovieSong?.album || '').toLowerCase();
+      const queryMatchedSongInOtherMovie = Boolean(
+        queryMatchesSongTitle && topSongAlbumLow && !topSongAlbumLow.includes(qLow)
+      );
+      const sortedAlbs = [...albums]
+        .map(a => ({ a, score: scoreMovieAlbum(a.title, qLow) }))
+        .sort((x, y) => y.score - x.score);
+
+      const minMovieScore = queryMatchesSongTitle ? 85 : 40;
+      if (!queryMatchedSongInOtherMovie && sortedAlbs[0]?.score >= minMovieScore) {
+        const fullMov = await loadHydratedAlbum(sortedAlbs[0].a.id);
+        if (fullMov?.songs?.length > 0) {
+          movieSoundtrack = { ...fullMov, matchedBy: 'movie' };
+        }
+      }
+
+      if (!movieSoundtrack && songs.length > 0) {
+        const candidateSong =
+          songs.find(s => s.albumId && extractMovieName(s.title, s.album)) ||
+          songs.find(s => extractMovieName(s.title, s.album)) ||
+          songs[0];
+
+        const extractedMovie = extractMovieName(candidateSong?.title, candidateSong?.album);
+        if (candidateSong?.albumId && extractMovieName('', candidateSong.album)) {
+          const fullMov = await loadHydratedAlbum(candidateSong.albumId);
+          if (fullMov?.songs?.length > 0) {
+            movieSoundtrack = { ...fullMov, matchedBy: 'song_movie' };
+          }
+        }
+        if (!movieSoundtrack && extractedMovie) {
+          const movieAlbs = await saavnSearchAlbums(extractedMovie, 5).catch(() => []);
+          const bestMovAlb = movieAlbs
+            .map(a => ({ a, score: scoreMovieAlbum(a.title, extractedMovie.toLowerCase()) }))
+            .sort((x, y) => y.score - x.score)[0];
+          if (bestMovAlb?.a?.id && bestMovAlb.score >= 25) {
+            const fullMov = await loadHydratedAlbum(bestMovAlb.a.id);
+            if (fullMov?.songs?.length > 0) {
+              movieSoundtrack = { ...fullMov, matchedBy: 'song_movie' };
+            }
+          }
+        }
+      }
+
+      // Offline/DB fallback if upstream didn't provide an album bundle
+      if (!movieSoundtrack && songs[0]?.album) {
+        const albName = extractMovieName(songs[0].title, songs[0].album) || songs[0].album;
+        const dbSiblings = searchCachedSongs(albName, 25).filter(
+          s => (s.album || '').toLowerCase() === albName.toLowerCase()
+        );
+        if (dbSiblings.length >= 2) {
+          movieSoundtrack = {
+            id: songs[0].albumId || `movie-${albName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+            title: albName,
+            subtitle: 'Movie Soundtrack',
+            artist: songs[0].artist,
+            coverUrl: songs[0].coverUrl || '',
+            songCount: dbSiblings.length,
+            songs: dbSiblings,
+            type: 'album',
+            collectionType: 'albums',
+            matchedBy: 'song_movie',
+          };
+        }
+      }
+    } catch {}
+
     return {
       songs: songs.map(attachProxyStreamUrl),
       artists,
       albums,
       playlists,
+      movieSoundtrack: movieSoundtrack?.songs?.length
+        ? {
+            ...movieSoundtrack,
+            songs: movieSoundtrack.songs.map(attachProxyStreamUrl),
+          }
+        : null,
       source,
     };
   });
