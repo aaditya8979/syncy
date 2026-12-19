@@ -154,7 +154,7 @@
             <div style="display:flex;align-items:center;gap:6px;margin-top:3px">
               <span style="font-size:11.5px;color:var(--t3)">{r.status==='playing'?'▶ Playing':'Idle'}</span>
               <span style="font-size:9px;color:var(--t4)">·</span>
-              <span style="font-size:11px;color:var(--t3)">{r.passcode?'🔒 Private':'Public'}</span>
+              <span style="font-size:11px;color:var(--t3)">{(r.has_passcode ?? r.passcode) ? '🔒 Private' : 'Public'}</span>
               {#if r.host_id === $user?.id}
                 <span style="font-family:var(--fm);font-size:9px;color:var(--a5);letter-spacing:.06em">YOUR ROOM</span>
               {/if}
