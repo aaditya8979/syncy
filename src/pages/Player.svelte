@@ -5,7 +5,8 @@
     removeFromQueue, clearQueue, playSong, getAudio,
     shuffleMode, cycleShuffleMode, startRadio, playNext, reorderQueue,
     eqEnabled, eqPreset, EQ_PRESETS, applyEqPreset, crossfadeSec,
-    playbackRate, sleepMode, sleepRemainingSec, setSleepTimer } from '$lib/stores/player.js';
+    playbackRate, sleepMode, sleepRemainingSec, setSleepTimer,
+    setPlayerVolume, togglePlayerMute } from '$lib/stores/player.js';
   import { liked, toggleLike, playlists, addSongToPlaylist, page, showToast, shareItem, downloadTrack, navigateTo } from '$lib/stores/app.js';
   import { connectDevices, activeTargetDevice, selectConnectTarget, connectDeviceId } from '$lib/services/connect.js';
   import SongRow from '../components/SongRow.svelte';
@@ -34,8 +35,7 @@
 
   function closeMenu() { showMenu = false; showMenuPL = false; }
   $: sliderVal = $pct;
-  let volVal = 85;
-  $: vol.set(volVal / 100);
+  $: volVal = Math.round(($vol ?? 0.85) * 100);
 
   function onSeek(e) { seekTo((parseFloat(e.target.value)/100) * $dur); }
   function cycleRepeat() { repeat.update(r => r==='off'?'all':r==='all'?'one':'off'); }
@@ -343,7 +343,7 @@
       </div>
 
       <div class="vol-row">
-        <button class="ctrl-btn" style="padding:5px" on:click={() => muted.update(m=>!m)}>
+        <button class="ctrl-btn" style="padding:5px" on:click={togglePlayerMute}>
           {#if $muted}
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
@@ -356,7 +356,7 @@
             </svg>
           {/if}
         </button>
-        <input type="range" min="0" max="100" bind:value={volVal} style="--pct:{volVal}%" />
+        <input type="range" min="0" max="100" value={volVal} style="--pct:{volVal}%" on:input={e => setPlayerVolume(Number(e.target.value) / 100)} />
         <span style="font-family:var(--fm);font-size:10px;color:var(--t3);width:28px;text-align:right">{volVal}</span>
       </div>
 
