@@ -102,7 +102,7 @@ export function getMirrorStatus() {
  * Queries Saavn mirrors sequentially with fast timeout + automatic failover.
  * Handles subtle route differences between saavn.sumit.co and older saavn.dev mirrors.
  */
-export async function fetchSaavnJson(routePaths, timeoutMs = 6500) {
+export async function fetchSaavnJson(routePaths, timeoutMs = 3500) {
   const paths = Array.isArray(routePaths) ? routePaths : [routePaths];
   const mirrors = getOrderedMirrors();
 
