@@ -91,6 +91,21 @@
           CapApp.exitApp().catch(() => {});
         }
       });
+      await CapApp.addListener('appUrlOpen', ({ url }) => {
+        if (!url || !$user) return;
+        try {
+          const parsed = new URL(url);
+          const p = parsed.searchParams;
+          if (p.get('room')) { roomId = p.get('room'); page.set('room'); }
+          else if (p.get('album')) { navigateTo('collection', p.get('album'), 'albums'); }
+          else if (p.get('playlist')) { navigateTo('collection', p.get('playlist'), 'playlists'); }
+          else if (p.get('track')) {
+            getSongDetails(p.get('track')).then(s => {
+              if (s?.url) { playNow(s); page.set('player'); }
+            }).catch(() => {});
+          }
+        } catch {}
+      });
     } catch {}
 
     let u = await getSession();
