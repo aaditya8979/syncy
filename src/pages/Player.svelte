@@ -2,10 +2,15 @@
   import { fly } from 'svelte/transition';
   import { queue, qIdx, playing, pos, dur, pct, vol, muted, shuffle, repeat,
     currentSong, buffering, togglePlay, skipNext, skipPrev, seekTo, addToQueue,
-    removeFromQueue, clearQueue, playSong, getAudio } from '$lib/stores/player.js';
-  import { liked, toggleLike, playlists, addSongToPlaylist, page, showToast, shareItem, downloadTrack } from '$lib/stores/app.js';
+    removeFromQueue, clearQueue, playSong, getAudio,
+    shuffleMode, cycleShuffleMode, startRadio, playNext, reorderQueue,
+    eqEnabled, eqPreset, EQ_PRESETS, applyEqPreset, crossfadeSec,
+    playbackRate, sleepMode, sleepRemainingSec, setSleepTimer } from '$lib/stores/player.js';
+  import { liked, toggleLike, playlists, addSongToPlaylist, page, showToast, shareItem, downloadTrack, navigateTo } from '$lib/stores/app.js';
+  import { connectDevices, activeTargetDevice, selectConnectTarget, connectDeviceId } from '$lib/services/connect.js';
   import SongRow from '../components/SongRow.svelte';
   import Lyrics from '../components/Lyrics.svelte';
+  import ConnectModal from '../components/ConnectModal.svelte';
 
   $: isLiked = $currentSong ? $liked.some(s => s.id === $currentSong.id) : false;
   const fmt = s => s > 0 ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '0:00';
@@ -14,6 +19,18 @@
   let showLyrics = false;
   let showMenu   = false;
   let showMenuPL = false;
+  let showDspSheet = false;
+  let showConnectModal = false;
+
+  const SLEEP_OPTS = [
+    { id: 'off', label: 'Off' },
+    { id: 5, label: '5m' },
+    { id: 15, label: '15m' },
+    { id: 30, label: '30m' },
+    { id: 60, label: '60m' },
+    { id: 'end', label: 'End of track' },
+  ];
+  const SPEED_OPTS = [0.8, 1.0, 1.2, 1.5];
 
   function closeMenu() { showMenu = false; showMenuPL = false; }
   $: sliderVal = $pct;
@@ -166,6 +183,12 @@
         {#if $currentSong?.source}
           <span class="src-pill {$currentSong.source}" style="margin-top:8px;display:inline-flex">{$currentSong.source}</span>
         {/if}
+        {#if $activeTargetDevice}
+          <div style="margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px">
+            <span class="chip on" style="font-size:11px;padding:3px 10px">📡 Playing on {$activeTargetDevice.name}</span>
+            <button class="chip" style="font-size:11px;padding:3px 10px" on:click={() => selectConnectTarget(connectDeviceId)}>Switch Here</button>
+          </div>
+        {/if}
       </div>
 
       <div class="like-row">
@@ -174,6 +197,23 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill={isLiked?'currentColor':'none'} stroke="currentColor" stroke-width="2" stroke-linecap="round">
             <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/>
           </svg>
+        </button>
+        <button class="chip" style="padding:5px 10px;font-size:11px;display:inline-flex;align-items:center;gap:5px"
+          class:on={$eqEnabled || $sleepMode !== 'off' || $playbackRate !== 1}
+          on:click={() => (showDspSheet = true)} title="EQ, Crossfade & Sleep Timer">
+          <span>EQ{$eqEnabled ? ` · ${$eqPreset}` : ''}</span>
+          {#if $sleepMode !== 'off'}
+            <span style="color:var(--a3)">· ⏱{$sleepMode === 'end' ? 'End' : `${Math.ceil(($sleepRemainingSec || 0) / 60)}m`}</span>
+          {/if}
+        </button>
+        <button class="ibtn" style="width:36px;height:36px;position:relative" title="Syncy Connect Devices"
+          on:click={() => (showConnectModal = true)}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/>
+          </svg>
+          {#if $connectDevices.length > 1}
+            <span style="position:absolute;top:5px;right:5px;width:6px;height:6px;border-radius:50%;background:var(--a4)"></span>
+          {/if}
         </button>
         <div style="flex:1"></div>
         <!-- 3-dot menu -->
@@ -186,6 +226,14 @@
           </button>
           {#if showMenu}
             <div class="td-dropdown">
+              <button class="td-opt" on:click={() => { $currentSong && startRadio($currentSong); closeMenu(); }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49m11.31-2.82a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"/></svg>
+                <span>Start Song Radio</span>
+              </button>
+              <button class="td-opt" on:click={() => { $currentSong && playNext($currentSong); showToast('Playing next'); closeMenu(); }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                <span>Play Next</span>
+              </button>
               <button class="td-opt" on:click={() => { $currentSong && shareItem($currentSong.id, 'track'); closeMenu(); }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
                 <span>Share</span>
@@ -193,6 +241,14 @@
               <button class="td-opt" on:click={() => { showLyrics = !showLyrics; closeMenu(); }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="8" x2="21" y2="8"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="16" x2="12" y2="16"/></svg>
                 <span>Lyrics</span>
+              </button>
+              <button class="td-opt" on:click={() => { showDspSheet = true; closeMenu(); }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/></svg>
+                <span>EQ, Speed & Sleep Timer</span>
+              </button>
+              <button class="td-opt" on:click={() => { navigateTo('settings'); closeMenu(); }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4"/></svg>
+                <span>Audio Settings</span>
               </button>
               <button class="td-opt" on:click={() => { $currentSong && downloadTrack($currentSong); closeMenu(); }}>
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
@@ -245,11 +301,16 @@
       </div>
 
       <div class="controls">
-        <button class="ctrl-btn" class:on={$shuffle} on:click={() => shuffle.update(s=>!s)}>
+        <button class="ctrl-btn" class:on={$shuffleMode !== 'off'} style="position:relative"
+          title={$shuffleMode === 'smart' ? 'Smart Shuffle' : $shuffleMode === 'on' ? 'Shuffle On' : 'Shuffle Off'}
+          on:click={cycleShuffleMode}>
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
             <polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/>
             <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
           </svg>
+          {#if $shuffleMode === 'smart'}
+            <span style="position:absolute;top:-2px;right:-2px;background:var(--a4);border-radius:50%;width:12px;height:12px;font-size:8px;display:flex;align-items:center;justify-content:center;color:#000;font-weight:900">✦</span>
+          {/if}
         </button>
         <button class="ctrl-btn" style="padding:9px" on:click={skipPrev} disabled={!$currentSong}>
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
@@ -321,17 +382,97 @@
         {#if $queue.length === 0}
           <div style="padding:48px;text-align:center;color:var(--t3);font-size:13px">Queue is empty</div>
         {:else}
-          {#each $queue as song, i}
-            <SongRow {song} index={i+1} context="queue"
-              on:play={() => { qIdx.set(i); playSong(song); }}
-              on:remove={() => removeFromQueue(i)}
-            />
+          {#each $queue as song, i (`${song.id}_${i}`)}
+            <div style="display:flex;align-items:center;gap:4px">
+              <div style="flex:1;min-width:0">
+                <SongRow {song} index={i+1} context="queue"
+                  on:play={() => { qIdx.set(i); playSong(song); }}
+                  on:remove={() => removeFromQueue(i)}
+                />
+              </div>
+              <div style="display:flex;flex-direction:column;gap:2px;padding-right:6px">
+                {#if i > 0}
+                  <button class="ibtn" style="width:22px;height:20px;font-size:10px" title="Move Up" on:click={() => reorderQueue(i, i - 1)}>↑</button>
+                {/if}
+                {#if i < $queue.length - 1}
+                  <button class="ibtn" style="width:22px;height:20px;font-size:10px" title="Move Down" on:click={() => reorderQueue(i, i + 1)}>↓</button>
+                {/if}
+              </div>
+            </div>
           {/each}
+          {#if $currentSong}
+            <div style="padding:12px 14px">
+              <button class="chip" style="width:100%;padding:9px;font-size:12px" on:click={() => startRadio($currentSong)}>
+                ✦ Replenish with Song Radio
+              </button>
+            </div>
+          {/if}
         {/if}
       </div>
     </div>
   {/if}
 </div>
+
+{#if showDspSheet}
+  <div class="sheet-backdrop" on:click|self={() => (showDspSheet = false)} on:keydown={e => e.key === 'Escape' && (showDspSheet = false)} role="presentation" tabindex="-1">
+    <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Audio DSP and Sleep Timer">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+        <div style="font-family:var(--fd);font-size:16px;font-weight:800;color:var(--t1)">Audio DSP & Sleep Timer</div>
+        <button class="ibtn" on:click={() => (showDspSheet = false)}>✕</button>
+      </div>
+
+      <div style="margin-bottom:14px">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+          <span style="font-size:12.5px;font-weight:700;color:var(--t2)">10-Band Equalizer</span>
+          <button class="chip" class:on={$eqEnabled} style="font-size:11px;padding:3px 10px"
+            on:click={() => eqEnabled.update(v => !v)}>{$eqEnabled ? 'Enabled' : 'Bypassed'}</button>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          {#each Object.keys(EQ_PRESETS) as preset}
+            <button class="chip" class:on={$eqPreset === preset} style="font-size:11.5px;padding:5px 10px;text-transform:capitalize"
+              on:click={() => applyEqPreset(preset)}>{preset}</button>
+          {/each}
+        </div>
+      </div>
+
+      <div style="margin-bottom:14px">
+        <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--t2);margin-bottom:6px">
+          <span>Crossfade Duration</span>
+          <span style="font-family:var(--fm);color:var(--a3)">{$crossfadeSec}s</span>
+        </div>
+        <input type="range" min="0" max="12" step="1" bind:value={$crossfadeSec} style="--pct:{($crossfadeSec/12)*100}%" />
+      </div>
+
+      <div style="margin-bottom:14px">
+        <div style="font-size:12.5px;font-weight:700;color:var(--t2);margin-bottom:8px">Playback Speed</div>
+        <div style="display:flex;gap:6px">
+          {#each SPEED_OPTS as spd}
+            <button class="chip" class:on={$playbackRate === spd} style="flex:1;padding:6px;font-size:12px"
+              on:click={() => playbackRate.set(spd)}>{spd}x</button>
+          {/each}
+        </div>
+      </div>
+
+      <div>
+        <div style="font-size:12.5px;font-weight:700;color:var(--t2);margin-bottom:8px">
+          Sleep Timer {#if $sleepMode !== 'off' && $sleepRemainingSec}· {Math.ceil($sleepRemainingSec / 60)}m left{/if}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px">
+          {#each SLEEP_OPTS as opt}
+            <button class="chip" class:on={$sleepMode === opt.id} style="font-size:11.5px;padding:6px 10px"
+              on:click={() => { setSleepTimer(opt.id); showToast(opt.id === 'off' ? 'Sleep timer cancelled' : `Sleep timer: ${opt.label}`); }}>
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+{#if showConnectModal}
+  <ConnectModal on:close={() => (showConnectModal = false)} />
+{/if}
 
 <style>
   .ps { height:100%;display:flex;flex-direction:column;overflow:hidden;position:relative;background:transparent; }
