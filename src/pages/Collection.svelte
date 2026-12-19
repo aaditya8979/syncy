@@ -1,30 +1,50 @@
 <script>
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
-  import { getCollection } from '$lib/services/musicApi.js';
-  import { page, showToast, shareItem, downloadTrack, navigateBack } from '$lib/stores/app.js';
-  import { queue, qIdx, playSong } from '$lib/stores/player.js';
+  import { getCollection, peekCollection } from '$lib/services/musicApi.js';
+  import { page, showToast, shareItem, downloadTrack, navigateBack, saveViewScroll, getViewScroll } from '$lib/stores/app.js';
+  import { queue, qIdx, playSong, playPlaylist } from '$lib/stores/player.js';
   import { extractCoverColor, DEFAULT_THEME } from '$lib/utils/colorExtract.js';
   import SongRow from '../components/SongRow.svelte';
+  import Icon from '../components/Icon.svelte';
 
   export let collectionId;
   export let collectionType = 'playlists'; // 'albums' or 'playlists'
 
-  let collection = null;
-  let loading = true;
-  let visibleCount = 30; // pagination batch size
+  let collection = peekCollection(collectionType, collectionId);
+  let loading = !collection;
+  let visibleCount = 50; // pagination batch size
   let heroTheme = DEFAULT_THEME;
   let scrolled = false;
+  let pageEl;
+  let _lastKey = '';
 
-  onMount(() => loadCollection(collectionId, collectionType));
+  $: keyNow = `${collectionType}:${collectionId}`;
+  $: if (collectionId && collectionType && keyNow !== _lastKey) {
+    _lastKey = keyNow;
+    loadCollection(collectionId, collectionType);
+  }
 
-  $: if (collectionId && collectionType) loadCollection(collectionId, collectionType);
+  onMount(() => {
+    if (pageEl) {
+      const saved = getViewScroll({ page: 'collection', id: collectionId, type: collectionType });
+      if (saved > 0) pageEl.scrollTop = saved;
+    }
+  });
 
   async function loadCollection(id, type) {
-    loading = true;
+    const pre = peekCollection(type, id);
+    if (pre) {
+      collection = pre;
+      loading = false;
+    } else {
+      loading = true;
+      collection = null;
+    }
     visibleCount = 50;
     heroTheme = DEFAULT_THEME;
-    collection = await getCollection(type, id);
+    const fresh = await getCollection(type, id);
+    if (fresh) collection = fresh;
     loading = false;
     if (collection?.coverUrl) {
       heroTheme = await extractCoverColor(collection.coverUrl);
@@ -37,18 +57,14 @@
 
   function playAll() {
     if (!collection?.songs?.length) return;
-    queue.set(collection.songs);
-    qIdx.set(0);
-    playSong(collection.songs[0]);
+    playPlaylist(collection.songs, 0);
     page.set('player');
   }
 
   function shuffleAll() {
     if (!collection?.songs?.length) return;
     const shuffled = [...collection.songs].sort(() => Math.random() - 0.5);
-    queue.set(shuffled);
-    qIdx.set(0);
-    playSong(shuffled[0]);
+    playPlaylist(shuffled, 0);
     page.set('player');
   }
 
@@ -75,7 +91,7 @@
   };
 </script>
 
-<div class="coll-page" on:scroll={e => (scrolled = e.currentTarget.scrollTop > 120)}>
+<div class="coll-page" bind:this={pageEl} on:scroll={e => { scrolled = e.currentTarget.scrollTop > 120; saveViewScroll({ page: 'collection', id: collectionId, type: collectionType }, e.currentTarget.scrollTop); }}>
   {#if loading}
     <div class="coll-loading">
       <span class="spinner" style="width:28px;height:28px"></span>
@@ -85,7 +101,7 @@
   {:else}
     {#if scrolled}
       <div style="position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(10,10,20,0.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,0.08)">
-        <button class="ibtn" on:click={navigateBack} aria-label="Back">←</button>
+        <button class="ibtn" on:click={navigateBack} aria-label="Back"><Icon name="arrowLeft" size={16} /></button>
         <div style="flex:1;min-width:0;font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{collection.title}</div>
         <button class="play-all-btn" style="padding:6px 14px;font-size:12px" on:click={playAll}>Play</button>
       </div>

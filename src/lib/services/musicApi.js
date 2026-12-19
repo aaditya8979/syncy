@@ -15,6 +15,36 @@ const RAW_BASE = (import.meta.env.VITE_SYNCY_API_URL || '').trim().replace(/\/+$
 // In Capacitor native builds, VITE_SYNCY_API_URL should point to the deployed Syncy API server.
 export const API_BASE = RAW_BASE;
 
+// In-memory LRU cache (up to 60 entries) so Back/Forward navigation renders at 0ms
+const _memCache = new Map();
+const MEM_FRESH_MS = 120_000;
+const MEM_STALE_MS = 600_000;
+
+function readMemCache(key) {
+  if (!key) return null;
+  const hit = _memCache.get(key);
+  if (!hit) return null;
+  const age = Date.now() - hit.savedAt;
+  if (age > MEM_STALE_MS) {
+    _memCache.delete(key);
+    return null;
+  }
+  return { data: hit.data, isFresh: age < MEM_FRESH_MS };
+}
+
+function writeMemCache(key, data) {
+  if (!key || !data) return;
+  if (_memCache.size > 60) {
+    const oldestKey = _memCache.keys().next().value;
+    _memCache.delete(oldestKey);
+  }
+  _memCache.set(key, { data, savedAt: Date.now() });
+}
+
+export function invalidateCatalogCache() {
+  _memCache.clear();
+}
+
 function apiUrl(path) {
   return `${API_BASE}${path}`;
 }
@@ -31,24 +61,75 @@ function resolveSongStream(song) {
   };
 }
 
-async function fetchJsonWithOfflineCache(path, cacheKey, timeoutMs = 8000) {
-  try {
+async function fetchJsonWithOfflineCache(path, cacheKey, timeoutMs = 8000, { force = false } = {}) {
+  const mem = !force ? readMemCache(cacheKey) : null;
+  if (mem?.isFresh) {
+    return mem.data;
+  }
+
+  const netPromise = (async () => {
     const res = await fetch(apiUrl(path), { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (cacheKey) {
+      writeMemCache(cacheKey, data);
       idbSet(cacheKey, { data, savedAt: Date.now() }).catch(() => {});
     }
     return data;
+  })();
+
+  if (mem?.data) {
+    netPromise.catch(() => {});
+    return mem.data;
+  }
+
+  try {
+    return await netPromise;
   } catch (err) {
     if (cacheKey) {
       try {
         const cached = await idbGet(cacheKey);
-        if (cached?.data) return { ...cached.data, _offlineCached: true };
+        if (cached?.data) {
+          writeMemCache(cacheKey, cached.data);
+          return { ...cached.data, _offlineCached: true };
+        }
       } catch {}
     }
     throw err;
   }
+}
+
+export function peekHomeModules(mood = 'all') {
+  const m = encodeURIComponent(mood || 'all');
+  const hit = readMemCache(`api:home:${m}`)?.data;
+  if (!hit) return null;
+  return {
+    moods: hit.moods || [],
+    activeMood: hit.activeMood || mood,
+    editorialBanner: hit.editorialBanner?.url ? resolveSongStream(hit.editorialBanner) : hit.editorialBanner || null,
+    charts: hit.charts || [],
+    featuredPlaylists: hit.featuredPlaylists || [],
+    allPlaylists: hit.allPlaylists || [],
+    newReleases: hit.newReleases || [],
+    trendingAlbums: hit.trendingAlbums || [],
+    trending: (hit.trending || []).map(resolveSongStream),
+    artists: hit.artists || [],
+    cacheMeta: hit.cacheMeta || null,
+    offlineCached: false,
+  };
+}
+
+export function peekArtistDetails(artistId) {
+  const hit = readMemCache(`api:artist:${artistId}`)?.data;
+  if (!hit) return null;
+  return { ...hit, songs: (hit.songs || []).map(resolveSongStream) };
+}
+
+export function peekCollection(type, id) {
+  const collType = type === 'albums' || type === 'album' ? 'albums' : 'playlists';
+  const hit = readMemCache(`api:coll:${collType}:${id}`)?.data;
+  if (!hit) return null;
+  return { ...hit, songs: (hit.songs || []).map(resolveSongStream) };
 }
 
 export async function searchMusic(query) {
@@ -84,10 +165,10 @@ export async function searchAll(query) {
   }
 }
 
-export async function fetchHomeModules(mood = 'all') {
+export async function fetchHomeModules(mood = 'all', { force = false } = {}) {
   const m = encodeURIComponent(mood || 'all');
   try {
-    const data = await fetchJsonWithOfflineCache(`/api/home?mood=${m}`, `api:home:${m}`, 9000);
+    const data = await fetchJsonWithOfflineCache(`/api/home?mood=${m}`, `api:home:${m}`, 9000, { force });
     return {
       moods: data.moods || [],
       activeMood: data.activeMood || mood,
@@ -96,6 +177,7 @@ export async function fetchHomeModules(mood = 'all') {
         : data.editorialBanner || null,
       charts: data.charts || [],
       featuredPlaylists: data.featuredPlaylists || [],
+      allPlaylists: data.allPlaylists || [],
       newReleases: data.newReleases || [],
       trendingAlbums: data.trendingAlbums || [],
       trending: (data.trending || []).map(resolveSongStream),
@@ -112,6 +194,7 @@ export async function fetchHomeModules(mood = 'all') {
       editorialBanner: null,
       charts: [],
       featuredPlaylists: [],
+      allPlaylists: [],
       newReleases: [],
       trendingAlbums: [],
       trending: [],
@@ -120,6 +203,16 @@ export async function fetchHomeModules(mood = 'all') {
       cacheMeta: null,
       offlineCached: true,
     };
+  }
+}
+
+export async function fetchAllPlaylists(mood = 'all', limit = 60) {
+  try {
+    const p = new URLSearchParams({ mood: mood || 'all', limit: String(limit) });
+    const data = await fetchJsonWithOfflineCache(`/api/playlists?${p}`, `api:playlists:${mood}:${limit}`, 8000);
+    return data.playlists || [];
+  } catch {
+    return [];
   }
 }
 

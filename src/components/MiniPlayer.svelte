@@ -3,6 +3,7 @@
   import { page } from '$lib/stores/app.js';
   import { currentSong, playing, pct, togglePlay, skipNext } from '$lib/stores/player.js';
   import { connectDevices, activeTargetDevice, selectConnectTarget, connectDeviceId } from '$lib/services/connect.js';
+  import Icon from './Icon.svelte';
 
   const D = createEventDispatcher();
   $: longTitle = ($currentSong?.title?.length ?? 0) > 22;
@@ -41,7 +42,10 @@
     </div>
     <div class="mp-artist">
       {#if $activeTargetDevice}
-        <span style="color:var(--a3)">📡 Playing on {$activeTargetDevice.name}</span>
+        <span style="color:var(--a6);display:inline-flex;align-items:center;gap:4px">
+          <Icon name="cast" size={11} />
+          <span>Playing on {$activeTargetDevice.name}</span>
+        </span>
       {:else}
         {$currentSong?.artist ?? ''}
       {/if}

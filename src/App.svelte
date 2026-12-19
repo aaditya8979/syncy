@@ -2,11 +2,11 @@
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { quintOut } from 'svelte/easing';
-  import { user, authLoading, page, currentView, toast, initLibrary, initNavigation, canNavigateBack, navigateTo, navigateBack, reportPlayTelemetry } from '$lib/stores/app.js';
+  import { user, authLoading, page, currentView, toast, initLibrary, initNavigation, canNavigateBack, navigateTo, navigateBack, reportPlayTelemetry, getApiAuthToken } from '$lib/stores/app.js';
   import { queue, qIdx, playing, pos, currentSong, playSong, playNow, restorePlaybackSnapshot, registerTelemetryHook } from '$lib/stores/player.js';
   import { getSession, ADMIN_EMAIL } from '$lib/services/supabase.js';
   import { restoreSyncySession } from '$lib/services/faceAuth.js';
-  import { getSongDetails } from '$lib/services/musicApi.js';
+  import { getSongDetails, API_BASE } from '$lib/services/musicApi.js';
   import { startSyncyConnect, pushConnectPresence } from '$lib/services/connect.js';
   import { App as CapApp } from '@capacitor/app';
 
@@ -32,9 +32,29 @@
   let authPage = 'login';
   let roomId   = null;
   let showConnectModal = false;
+  let serverIsAdmin = false;
+  let _checkedAdminUid = null;
 
-  // ── Check if admin ────────────────────────────────────────────────────────
-  $: isAdmin = $user && ADMIN_EMAIL && $user.email === ADMIN_EMAIL;
+  async function refreshAdminRole(u) {
+    if (!u?.id) { serverIsAdmin = false; _checkedAdminUid = null; return; }
+    if (_checkedAdminUid === u.id) return;
+    _checkedAdminUid = u.id;
+    try {
+      const token = await getApiAuthToken();
+      if (!token) return;
+      const res = await fetch(`${API_BASE}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        serverIsAdmin = !!d.isAdmin;
+      }
+    } catch {}
+  }
+
+  $: if ($user?.id) refreshAdminRole($user);
+  $: isAdmin = !!($user && (serverIsAdmin || (ADMIN_EMAIL && $user.email === ADMIN_EMAIL)));
 
   // ── Persist page/queue/position safely ONLY after initial hydration ──────
   const LS_VIEW   = 'syncy:view_state';

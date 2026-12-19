@@ -8,6 +8,7 @@
   } from '$lib/stores/app.js';
   import { playNow, addToQueue } from '$lib/stores/player.js';
   import SongRow from '../components/SongRow.svelte';
+  import Icon from '../components/Icon.svelte';
 
   let tab = 'playlists';
   let newName = '', showCreate = false;
@@ -95,9 +96,11 @@
           editingName = false;
         }}>Save</button>
       {:else}
-        <button class="ibtn" title="Rename playlist" on:click={() => { renameVal = openPL.name; editingName = true; }}>✎</button>
-        <button class="ibtn" title={openPL.pinned ? 'Unpin' : 'Pin to top'} on:click={() => togglePinPlaylist(openPL.id)}>
-          {openPL.pinned ? '📌' : '📍'}
+        <button class="ibtn" title="Rename playlist" on:click={() => { renameVal = openPL.name; editingName = true; }}>
+          <Icon name="edit" size={14} />
+        </button>
+        <button class="ibtn" class:active={openPL.pinned} title={openPL.pinned ? 'Unpin' : 'Pin to top'} on:click={() => togglePinPlaylist(openPL.id)}>
+          <Icon name={openPL.pinned ? 'pin' : 'pinOff'} size={14} filled={openPL.pinned} />
         </button>
       {/if}
       {#if openPL.songs.length > 0}
@@ -141,7 +144,10 @@
     <header class="hdr">
       <div class="wordmark" style="font-size:15px">Library</div>
       <div class="hdr-sep"></div>
-      <button class="chip" style="font-size:11px;padding:4px 10px" on:click={() => navigateTo('wrapped')}>✦ Wrapped</button>
+      <button class="chip" style="font-size:11px;padding:4px 10px" on:click={() => navigateTo('wrapped')}>
+        <Icon name="sparkles" size={12} />
+        <span>Wrapped</span>
+      </button>
       <button class="ibtn" title="Audio & Profile Settings" on:click={() => navigateTo('settings')} style="margin-left:4px">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
       </button>
@@ -192,13 +198,16 @@
                   {/if}
                 </div>
                 <div style="flex:1;min-width:0;text-align:left">
-                  <div style="font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{pl.pinned ? '📌 ' : ''}{pl.name}</div>
+                  <div style="font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:flex;align-items:center;gap:6px">
+                    {#if pl.pinned}<Icon name="pin" size={12} filled={true} />{/if}
+                    <span style="overflow:hidden;text-overflow:ellipsis">{pl.name}</span>
+                  </div>
                   <div style="font-size:11.5px;color:var(--t3);margin-top:2px">{pl.songs.length} songs</div>
                 </div>
               </button>
               <div style="display:flex;gap:2px;flex-shrink:0">
-                <button class="ibtn" title={pl.pinned ? 'Unpin' : 'Pin'} on:click={() => togglePinPlaylist(pl.id)} style="font-size:11px">
-                  {pl.pinned ? '📌' : '📍'}
+                <button class="ibtn" class:active={pl.pinned} title={pl.pinned ? 'Unpin' : 'Pin'} on:click={() => togglePinPlaylist(pl.id)}>
+                  <Icon name={pl.pinned ? 'pin' : 'pinOff'} size={13} filled={pl.pinned} />
                 </button>
                 <button class="ibtn" title="Play all" on:click={() => playAll(pl)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>

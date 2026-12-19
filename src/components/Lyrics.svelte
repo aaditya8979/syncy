@@ -241,7 +241,7 @@
       {:else if lyrics.lines.length === 0}
         <span class="ly-dim">No lyrics available</span>
       {:else if activeIdx >= 0}
-        <span class="ly-active-preview">{lyrics.lines[activeIdx]?.text || '♪'}</span>
+        <span class="ly-active-preview">{lyrics.lines[activeIdx]?.text || 'Playing'}</span>
       {:else}
         <span class="ly-dim" style="color:var(--t2)">Lyrics available — tap to view</span>
       {/if}

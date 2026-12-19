@@ -1,18 +1,15 @@
 /**
- * Syncy Connect — Enterprise-Grade Cross-Device Companion & Remote Playback Engine.
+ * Syncy Connect — Triple-Redundant Cross-Device Companion & Remote Playback Engine.
  *
- * Key architecture upgrades:
- *   1. Tab/Instance Isolation: Combines persistent hardware ID with per-tab session ID so
- *      multi-tab, PWA, Desktop, Android & iOS instances never collide on Presence keys.
- *   2. Self-Healing WebSocket Mesh: Exponential-backoff auto-reconnect + visibilitychange +
- *      network online listeners ensure mobile sleep or Wi-Fi blips recover automatically.
- *   3. 15s Presence Grace Period + Ping/Pong Verify: Brief presence sync blips never kick
- *      you out of Companion Mode; peers are pinged before declaring disconnect.
- *   4. Full State Mirroring: Syncs track, full queue, index, position (with 1s smooth ticker),
- *      play/pause, volume, mute, reorder, remove, and instant state handshake (`request_state`).
+ * Transports (layered automatically with cmdId deduplication):
+ *   1. Local BroadcastChannel (0ms latency between same-browser / PWA windows)
+ *   2. Supabase Realtime WebSocket Broadcast + Presence (~40ms cross-device)
+ *   3. HTTPS Server Relay (/api/connect/heartbeat & /api/connect/command) so Companion Mode
+ *      never dies when mobile tabs sleep, WebSockets blip, or Face ID sessions lack Supabase JWTs.
  */
 import { writable, derived, get } from 'svelte/store';
 import { sb } from './supabase.js';
+import { API_BASE } from './musicApi.js';
 import {
   currentSong,
   playing,
@@ -30,13 +27,16 @@ import {
   skipPrev,
   addToQueue,
   playNow,
+  playPlaylist,
   reorderQueue,
   removeFromQueue,
   clearQueue,
+  restorePlaybackSnapshot,
   registerRemoteTransport,
   applyRemoteMirrorState,
+  startRadio,
 } from '../stores/player.js';
-import { showToast } from '../stores/app.js';
+import { showToast, getApiAuthToken } from '../stores/app.js';
 
 function getUniqueInstanceId() {
   try {
@@ -76,10 +76,10 @@ export function detectDeviceLabel() {
 }
 
 export const connectDeviceId = getUniqueInstanceId();
-export const connectDevices = writable([]); // [{ deviceId, name, kind, songId, songTitle, playing, pos, dur, updatedAt }]
+export const connectDevices = writable([]);
 export const activeConnectTarget = writable(connectDeviceId);
 export const connectConnected = writable(false);
-export const connectStatus = writable('disconnected'); // 'connected' | 'reconnecting' | 'disconnected'
+export const connectStatus = writable('disconnected');
 
 export const activeTargetDevice = derived(
   [connectDevices, activeConnectTarget],
@@ -90,14 +90,29 @@ export const activeTargetDevice = derived(
 );
 
 let channel = null;
+let bc = null;
 let currentUid = null;
 let heartbeatTimer = null;
+let httpPollTimer = null;
 let reconnectTimer = null;
 let remoteTicker = null;
 let graceTimer = null;
 let peerMissingSince = 0;
 let reconnectAttempts = 0;
 let listenersBound = false;
+let lastHttpPoll = 0;
+const _seenCmdIds = new Set();
+
+function recordSeenCmd(cmdId) {
+  if (!cmdId) return false;
+  if (_seenCmdIds.has(cmdId)) return true;
+  _seenCmdIds.add(cmdId);
+  if (_seenCmdIds.size > 200) {
+    const first = _seenCmdIds.values().next().value;
+    _seenCmdIds.delete(first);
+  }
+  return false;
+}
 
 function buildPresencePayload() {
   const dev = detectDeviceLabel();
@@ -109,6 +124,7 @@ function buildPresencePayload() {
     songId: s?.id || null,
     songTitle: s?.title || '',
     songArtist: s?.artist || '',
+    song: s || null,
     playing: get(playing),
     pos: Math.floor(get(pos) || 0),
     dur: Math.floor(get(dur) || 0),
@@ -121,6 +137,8 @@ function buildPresencePayload() {
 function buildFullStatePayload() {
   return {
     deviceId: connectDeviceId,
+    name: detectDeviceLabel().name,
+    kind: detectDeviceLabel().kind,
     song: get(currentSong),
     queueList: get(queue).slice(0, 60),
     idx: get(qIdx),
@@ -165,10 +183,90 @@ function clearGraceTimer() {
   }
 }
 
+function mergeDeviceLists(rtList = [], httpList = []) {
+  const byId = new Map();
+  const existing = get(connectDevices);
+  const now = Date.now();
+  // Preserve HTTP/Realtime peers seen in last 60s smoothly
+  for (const item of [...existing, ...httpList, ...rtList]) {
+    if (!item?.deviceId) continue;
+    if (item.deviceId !== connectDeviceId && now - (item.updatedAt || 0) > 75_000) continue;
+    const prev = byId.get(item.deviceId);
+    if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
+      byId.set(item.deviceId, item);
+    }
+  }
+  const merged = [...byId.values()].sort((a, b) => {
+    if (a.deviceId === connectDeviceId) return -1;
+    if (b.deviceId === connectDeviceId) return 1;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
+  connectDevices.set(merged);
+  checkTargetedPeerPresence(merged);
+}
+
+function applyMirroredPeerState(peerState) {
+  if (!peerState?.deviceId) return;
+  const target = get(activeConnectTarget);
+  if (peerState.deviceId !== target || target === connectDeviceId) return;
+  clearGraceTimer();
+  applyRemoteMirrorState({
+    song: peerState.song || undefined,
+    queueList: peerState.queueList,
+    idx: peerState.idx,
+    playingState: typeof peerState.playing === 'boolean' ? peerState.playing : undefined,
+    curPos: typeof peerState.pos === 'number' ? peerState.pos : undefined,
+    durationVal: typeof peerState.dur === 'number' ? peerState.dur : undefined,
+  });
+  if (typeof peerState.vol === 'number') vol.set(peerState.vol);
+  if (typeof peerState.muted === 'boolean') muted.set(peerState.muted);
+}
+
+async function syncHttpRelay(force = false) {
+  if (!currentUid) return;
+  const now = Date.now();
+  if (!force && now - lastHttpPoll < 2200) return;
+  lastHttpPoll = now;
+  try {
+    const token = await getApiAuthToken();
+    if (!token) return;
+    const isSpeaker = get(activeConnectTarget) === connectDeviceId;
+    const statePayload = isSpeaker ? buildFullStatePayload() : buildPresencePayload();
+    const res = await fetch(`${API_BASE}/api/connect/heartbeat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(statePayload),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (Array.isArray(data.devices)) {
+      mergeDeviceLists([], data.devices);
+      const target = get(activeConnectTarget);
+      if (target && target !== connectDeviceId) {
+        const peer = data.devices.find((d) => d.deviceId === target);
+        if (peer?.song) applyMirroredPeerState(peer);
+      }
+      if (data.devices.length > 0 && !get(connectConnected)) {
+        connectConnected.set(true);
+        connectStatus.set('connected');
+      }
+    }
+    if (Array.isArray(data.commands)) {
+      for (const cmd of data.commands) {
+        handleIncomingCommand(cmd);
+      }
+    }
+  } catch {}
+}
+
 function scheduleReconnect() {
   if (!currentUid) return;
   if (reconnectTimer) return;
-  const delay = Math.min(15000, 1500 * Math.pow(2, Math.min(reconnectAttempts, 4)));
+  const delay = Math.min(12000, 1500 * Math.pow(2, Math.min(reconnectAttempts, 3)));
   reconnectAttempts += 1;
   connectStatus.set('reconnecting');
   reconnectTimer = setTimeout(() => {
@@ -186,13 +284,17 @@ function _teardownChannelOnly() {
     clearInterval(heartbeatTimer);
     heartbeatTimer = null;
   }
+  if (httpPollTimer) {
+    clearInterval(httpPollTimer);
+    httpPollTimer = null;
+  }
+  if (bc) {
+    try { bc.close(); } catch {}
+    bc = null;
+  }
   if (channel) {
-    try {
-      channel.unsubscribe();
-    } catch {}
-    try {
-      sb?.removeChannel?.(channel);
-    } catch {}
+    try { channel.unsubscribe(); } catch {}
+    try { sb?.removeChannel?.(channel); } catch {}
     channel = null;
   }
   connectConnected.set(false);
@@ -202,10 +304,14 @@ function _bindLifecycleListeners() {
   if (listenersBound || typeof window === 'undefined') return;
   listenersBound = true;
   window.addEventListener('online', () => {
-    if (currentUid && !get(connectConnected)) reconnectSyncyConnect();
+    if (currentUid) {
+      syncHttpRelay(true);
+      if (!get(connectConnected)) reconnectSyncyConnect();
+    }
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && currentUid) {
+      syncHttpRelay(true);
       if (!get(connectConnected)) {
         reconnectSyncyConnect();
       } else {
@@ -228,129 +334,151 @@ function checkTargetedPeerPresence(devicesList) {
   const peer = devicesList.find((d) => d.deviceId === targetId);
   if (peer) {
     clearGraceTimer();
-    if (peer.songTitle && !get(currentSong)) {
-      applyRemoteMirrorState({
-        playingState: !!peer.playing,
-        curPos: typeof peer.pos === 'number' ? peer.pos : undefined,
-        durationVal: typeof peer.dur === 'number' ? peer.dur : undefined,
-      });
+    if (peer.song && !get(currentSong)) {
+      applyMirroredPeerState(peer);
     }
     return;
   }
 
-  // Never disconnect immediately on a brief WebSocket sync hiccup: ping peer & wait 15s
   sendRemoteCommand(targetId, 'ping_peer').catch(() => {});
   if (!peerMissingSince) {
     peerMissingSince = Date.now();
-    graceTimer = setTimeout(() => {
+    graceTimer = setTimeout(async () => {
+      await syncHttpRelay(true);
       const stillTarget = get(activeConnectTarget) === targetId;
       const presentNow = get(connectDevices).some((d) => d.deviceId === targetId);
-      if (stillTarget && !presentNow && peerMissingSince && Date.now() - peerMissingSince >= 14500) {
+      if (stillTarget && !presentNow && peerMissingSince && Date.now() - peerMissingSince >= 44000) {
         activeConnectTarget.set(connectDeviceId);
+        try { sessionStorage.removeItem('syncy:connect_target'); } catch {}
         stopRemoteTicker();
-        showToast('Remote device went offline — switched back here');
+        showToast('Companion device offline — playback switched here');
       }
       clearGraceTimer();
-    }, 15000);
+    }, 45000);
+  }
+}
+
+function broadcastStatePacket(pkt) {
+  if (bc) {
+    try { bc.postMessage({ type: 'remote_state', payload: pkt }); } catch {}
+  }
+  if (channel && get(connectConnected)) {
+    channel.send({ type: 'broadcast', event: 'remote_state', payload: pkt }).catch(() => {});
   }
 }
 
 function _openChannel(userId) {
-  if (!sb || !userId) return;
+  if (!userId) return;
   _teardownChannelOnly();
 
-  channel = sb.channel(`user:${userId}:connect`, {
-    config: { presence: { key: connectDeviceId }, broadcast: { self: false } },
-  });
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      bc = new BroadcastChannel(`syncy:connect:${userId}`);
+      bc.onmessage = (ev) => {
+        const msg = ev?.data;
+        if (!msg) return;
+        if (msg.type === 'connect_cmd') {
+          if (msg.payload?.targetId && msg.payload.targetId !== connectDeviceId) return;
+          handleIncomingCommand(msg.payload);
+        } else if (msg.type === 'remote_state') {
+          if (msg.payload?.deviceId && msg.payload.deviceId !== connectDeviceId) {
+            mergeDeviceLists([{ ...msg.payload, updatedAt: Date.now() }], []);
+            applyMirroredPeerState(msg.payload);
+          }
+        } else if (msg.type === 'presence_ping' && msg.payload?.deviceId && msg.payload.deviceId !== connectDeviceId) {
+          mergeDeviceLists([msg.payload], []);
+        }
+      };
+      try { bc.postMessage({ type: 'presence_ping', payload: buildPresencePayload() }); } catch {}
+    }
+  } catch {}
 
-  channel.on('presence', { event: 'sync' }, () => {
-    try {
-      const state = channel.presenceState() || {};
-      const byId = new Map();
-      for (const entries of Object.values(state)) {
-        for (const item of entries) {
-          if (!item?.deviceId) continue;
-          const prev = byId.get(item.deviceId);
-          if (!prev || (item.updatedAt || 0) >= (prev.updatedAt || 0)) {
-            byId.set(item.deviceId, item);
+  if (sb) {
+    channel = sb.channel(`user:${userId}:connect`, {
+      config: { presence: { key: connectDeviceId }, broadcast: { self: false } },
+    });
+
+    channel.on('presence', { event: 'sync' }, () => {
+      try {
+        const state = channel.presenceState() || {};
+        const list = [];
+        for (const entries of Object.values(state)) {
+          for (const item of entries) {
+            if (item?.deviceId) list.push(item);
           }
         }
-      }
-      const list = [...byId.values()].sort((a, b) => {
-        if (a.deviceId === connectDeviceId) return -1;
-        if (b.deviceId === connectDeviceId) return 1;
-        return (b.updatedAt || 0) - (a.updatedAt || 0);
-      });
-      connectDevices.set(list);
-      checkTargetedPeerPresence(list);
-    } catch {}
-  });
-
-  channel.on('broadcast', { event: 'connect_cmd' }, ({ payload }) => {
-    if (!payload || (payload.targetId && payload.targetId !== connectDeviceId)) return;
-    handleIncomingCommand(payload);
-  });
-
-  channel.on('broadcast', { event: 'remote_state' }, ({ payload }) => {
-    if (!payload?.deviceId) return;
-    const target = get(activeConnectTarget);
-    if (payload.deviceId === target && target !== connectDeviceId) {
-      clearGraceTimer();
-      applyRemoteMirrorState({
-        song: payload.song,
-        queueList: payload.queueList,
-        idx: payload.idx,
-        playingState: payload.playing,
-        curPos: payload.pos,
-        durationVal: payload.dur,
-      });
-      if (typeof payload.vol === 'number') vol.set(payload.vol);
-      if (typeof payload.muted === 'boolean') muted.set(payload.muted);
-    }
-  });
-
-  channel.subscribe(async (status) => {
-    if (status === 'SUBSCRIBED') {
-      reconnectAttempts = 0;
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      connectConnected.set(true);
-      connectStatus.set('connected');
-      try {
-        await channel.track(buildPresencePayload());
+        mergeDeviceLists(list, []);
       } catch {}
-      const target = get(activeConnectTarget);
-      if (target && target !== connectDeviceId) {
-        sendRemoteCommand(target, 'request_state').catch(() => {});
-      }
-    } else if (status === 'CLOSED' || status === 'TIMED_OUT' || status === 'CHANNEL_ERROR') {
-      connectConnected.set(false);
-      scheduleReconnect();
-    }
-  });
+    });
 
+    channel.on('broadcast', { event: 'connect_cmd' }, ({ payload }) => {
+      if (!payload || (payload.targetId && payload.targetId !== connectDeviceId)) return;
+      handleIncomingCommand(payload);
+    });
+
+    channel.on('broadcast', { event: 'remote_state' }, ({ payload }) => {
+      if (payload?.deviceId && payload.deviceId !== connectDeviceId) {
+        mergeDeviceLists([{ ...payload, updatedAt: Date.now() }], []);
+        applyMirroredPeerState(payload);
+      }
+    });
+
+    channel.subscribe(async (status) => {
+      if (status === 'SUBSCRIBED') {
+        reconnectAttempts = 0;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        connectConnected.set(true);
+        connectStatus.set('connected');
+        try {
+          await channel.track(buildPresencePayload());
+        } catch {}
+        const target = get(activeConnectTarget);
+        if (target && target !== connectDeviceId) {
+          sendRemoteCommand(target, 'request_state').catch(() => {});
+        }
+      } else if (status === 'CLOSED' || status === 'TIMED_OUT' || status === 'CHANNEL_ERROR') {
+        connectConnected.set(false);
+        scheduleReconnect();
+      }
+    });
+  }
+
+  // Push presence + poll HTTP relay reliably
+  syncHttpRelay(true);
   heartbeatTimer = setInterval(() => {
-    if (!channel || !get(connectConnected)) return;
-    channel.track(buildPresencePayload()).catch(() => {});
-    if (get(activeConnectTarget) === connectDeviceId && get(playing)) {
-      channel
-        .send({
-          type: 'broadcast',
-          event: 'remote_state',
-          payload: buildFullStatePayload(),
-        })
-        .catch(() => {});
+    const p = buildPresencePayload();
+    if (bc) {
+      try { bc.postMessage({ type: 'presence_ping', payload: p }); } catch {}
     }
-  }, 5000);
+    if (channel && get(connectConnected)) {
+      channel.track(p).catch(() => {});
+      if (get(activeConnectTarget) === connectDeviceId && get(playing)) {
+        broadcastStatePacket(buildFullStatePayload());
+      }
+    }
+  }, 4500);
+
+  httpPollTimer = setInterval(() => {
+    syncHttpRelay(false);
+  }, 4000);
 }
 
 export async function startSyncyConnect(userId) {
   if (!userId) return;
-  if (channel && currentUid === userId && get(connectConnected)) return;
+  if (currentUid === userId && (channel || httpPollTimer)) return;
   currentUid = userId;
   _bindLifecycleListeners();
+
+  try {
+    const savedTarget = sessionStorage.getItem('syncy:connect_target');
+    if (savedTarget && savedTarget !== connectDeviceId) {
+      activeConnectTarget.set(savedTarget);
+      startRemoteTicker();
+    }
+  } catch {}
 
   registerRemoteTransport({
     isActive: () => {
@@ -360,11 +488,6 @@ export async function startSyncyConnect(userId) {
     send: (action, payload = {}) => {
       const target = get(activeConnectTarget);
       if (!target || target === connectDeviceId) return false;
-      if (!channel || !get(connectConnected)) {
-        reconnectSyncyConnect();
-        showToast('Reconnecting Companion Link…');
-        return true;
-      }
       sendRemoteCommand(target, action, payload).catch(() => {});
       return true;
     },
@@ -397,19 +520,20 @@ export function stopSyncyConnect() {
   connectStatus.set('disconnected');
   connectDevices.set([]);
   activeConnectTarget.set(connectDeviceId);
+  try { sessionStorage.removeItem('syncy:connect_target'); } catch {}
 }
 
 export function pushConnectPresence() {
-  if (!channel || !get(connectConnected)) return;
+  if (!currentUid) return;
+  const p = buildPresencePayload();
+  if (bc) {
+    try { bc.postMessage({ type: 'presence_ping', payload: p }); } catch {}
+  }
   if (get(activeConnectTarget) !== connectDeviceId) return;
-  channel.track(buildPresencePayload()).catch(() => {});
-  channel
-    .send({
-      type: 'broadcast',
-      event: 'remote_state',
-      payload: buildFullStatePayload(),
-    })
-    .catch(() => {});
+  if (channel && get(connectConnected)) {
+    channel.track(p).catch(() => {});
+  }
+  broadcastStatePacket(buildFullStatePayload());
 }
 
 export function selectConnectTarget(targetDeviceId) {
@@ -417,9 +541,14 @@ export function selectConnectTarget(targetDeviceId) {
   clearGraceTimer();
   activeConnectTarget.set(next);
 
+  try {
+    if (next === connectDeviceId) sessionStorage.removeItem('syncy:connect_target');
+    else sessionStorage.setItem('syncy:connect_target', next);
+  } catch {}
+
   if (next === connectDeviceId) {
     stopRemoteTicker();
-    showToast('Playback switched back to This Device');
+    showToast('Playback switched to This Device');
     return;
   }
 
@@ -432,68 +561,91 @@ export function selectConnectTarget(targetDeviceId) {
   }
 
   startRemoteTicker();
-  sendRemoteCommand(next, 'request_state').catch(() => {});
   const peer = get(connectDevices).find((d) => d.deviceId === next);
-  showToast(`Companion linked to ${peer?.name || 'remote device'}`);
+  if (peer?.song) {
+    applyMirroredPeerState(peer);
+  }
+  sendRemoteCommand(next, 'request_state').catch(() => {});
+  showToast(`Controlling ${peer?.name || 'remote device'}`);
+}
+
+export async function takeOverPlaybackHere(peerDeviceId) {
+  const peer = get(connectDevices).find((d) => d.deviceId === peerDeviceId);
+  selectConnectTarget(connectDeviceId);
+  await sendRemoteCommand(peerDeviceId, 'remote_pause').catch(() => {});
+
+  const song = peer?.song || get(currentSong);
+  const queueList = peer?.queueList?.length ? peer.queueList : get(queue);
+  const idx = typeof peer?.idx === 'number' ? peer.idx : get(qIdx);
+  const seekPos = typeof peer?.pos === 'number' ? peer.pos : get(pos);
+
+  if (Array.isArray(queueList) && queueList.length > 0) {
+    await restorePlaybackSnapshot({ queueList, idx, seekPos });
+    await playSong(queueList[Math.max(0, Math.min(idx, queueList.length - 1))]);
+    if (seekPos > 1) setTimeout(() => seekTo(seekPos), 450);
+  } else if (song) {
+    await playNow(song);
+    if (seekPos > 1) setTimeout(() => seekTo(seekPos), 450);
+  }
+  setTimeout(pushConnectPresence, 300);
 }
 
 async function handleIncomingCommand(payload) {
+  if (!payload) return;
+  if (payload.cmdId && recordSeenCmd(payload.cmdId)) return;
+
   const { action, song, queueList, idx, seekPos, fromId, fromName, fromIdx, toIdx, removeIdx, volVal, muteVal } = payload;
 
-  if (action === 'ping_peer') {
-    if (fromId && channel) {
-      channel.track(buildPresencePayload()).catch(() => {});
-      channel
-        .send({
-          type: 'broadcast',
-          event: 'remote_state',
-          payload: buildFullStatePayload(),
-        })
-        .catch(() => {});
+  if (action === 'ping_peer' || action === 'request_state') {
+    const pkt = buildFullStatePayload();
+    broadcastStatePacket(pkt);
+    if (channel && get(connectConnected)) channel.track(buildPresencePayload()).catch(() => {});
+    syncHttpRelay(true).catch(() => {});
+    return;
+  }
+
+  if (action === 'remote_pause') {
+    if (get(playing)) {
+      try {
+        document.querySelectorAll('audio').forEach((el) => el.pause());
+        playing.set(false);
+      } catch {}
+    }
+    if (fromId && fromId !== connectDeviceId) {
+      activeConnectTarget.set(fromId);
+      startRemoteTicker();
     }
     return;
   }
 
-  if (action === 'request_state') {
-    if (channel) {
-      channel
-        .send({
-          type: 'broadcast',
-          event: 'remote_state',
-          payload: buildFullStatePayload(),
-        })
-        .catch(() => {});
-    }
-    return;
-  }
-
-  // Receiving active transport command automatically claims this device as speaker
+  // Receiving active transport command automatically activates this device as speaker
   if (get(activeConnectTarget) !== connectDeviceId) {
     stopRemoteTicker();
     activeConnectTarget.set(connectDeviceId);
+    try { sessionStorage.removeItem('syncy:connect_target'); } catch {}
   }
 
-  if (action === 'handoff' && song) {
-    if (Array.isArray(queueList) && queueList.length > 0) {
-      queue.set(queueList);
-      const targetIdx = Math.max(0, Math.min(idx || 0, queueList.length - 1));
-      qIdx.set(targetIdx);
-      await playSong(queueList[targetIdx]);
-    } else {
-      await playNow(song);
-    }
+  if ((action === 'handoff' || action === 'play_queue') && Array.isArray(queueList) && queueList.length > 0) {
+    const targetIdx = Math.max(0, Math.min(idx || 0, queueList.length - 1));
+    playPlaylist(queueList, targetIdx);
     if (typeof seekPos === 'number' && seekPos > 1) {
-      setTimeout(() => seekTo(seekPos), 400);
+      setTimeout(() => seekTo(seekPos), 450);
+    }
+    if (action === 'handoff') showToast(`Playing from ${fromName || 'companion device'}`);
+  } else if (action === 'handoff' && song) {
+    await playNow(song);
+    if (typeof seekPos === 'number' && seekPos > 1) {
+      setTimeout(() => seekTo(seekPos), 450);
     }
     showToast(`Playing from ${fromName || 'companion device'}`);
+  } else if (action === 'play_now' && song) {
+    playNow(song);
   } else if (action === 'play_song' && song) {
     if (Array.isArray(queueList) && queueList.length > 0) {
-      queue.set(queueList);
       const found = typeof idx === 'number' ? idx : queueList.findIndex((s) => String(s.id) === String(song.id));
-      qIdx.set(Math.max(0, found >= 0 ? found : 0));
-      await playSong(song);
+      playPlaylist(queueList, Math.max(0, found >= 0 ? found : 0));
     } else {
-      await playNow(song);
+      playNow(song);
     }
   } else if (action === 'play_next' && song) {
     playNext(song);
@@ -517,26 +669,24 @@ async function handleIncomingCommand(payload) {
     vol.set(Math.max(0, Math.min(1, volVal)));
   } else if (action === 'set_muted' && typeof muteVal === 'boolean') {
     muted.set(muteVal);
+  } else if (action === 'start_radio' && song) {
+    await startRadio(song);
   }
 
-  setTimeout(pushConnectPresence, 200);
+  setTimeout(() => {
+    pushConnectPresence();
+    syncHttpRelay(true).catch(() => {});
+  }, 220);
 }
 
 export async function handoffPlaybackToDevice(targetDeviceId) {
   if (!targetDeviceId || targetDeviceId === connectDeviceId) return false;
-  if (!channel || !get(connectConnected)) {
-    reconnectSyncyConnect();
-    showToast('Reconnecting Companion Link...');
-    return false;
-  }
-
   const s = get(currentSong);
   if (!s) {
     selectConnectTarget(targetDeviceId);
     return true;
   }
 
-  const dev = detectDeviceLabel();
   const curPos = Math.floor(get(pos) || 0);
   if (get(playing)) {
     try {
@@ -546,39 +696,48 @@ export async function handoffPlaybackToDevice(targetDeviceId) {
   }
 
   activeConnectTarget.set(targetDeviceId);
+  try { sessionStorage.setItem('syncy:connect_target', targetDeviceId); } catch {}
   startRemoteTicker();
 
-  await channel.send({
-    type: 'broadcast',
-    event: 'connect_cmd',
-    payload: {
-      action: 'handoff',
-      targetId: targetDeviceId,
-      fromId: connectDeviceId,
-      fromName: dev.name,
-      song: s,
-      queueList: get(queue).slice(0, 60),
-      idx: get(qIdx),
-      seekPos: curPos,
-    },
+  await sendRemoteCommand(targetDeviceId, 'handoff', {
+    song: s,
+    queueList: get(queue).slice(0, 60),
+    idx: get(qIdx),
+    seekPos: curPos,
   });
-  showToast('Handed off to remote device');
+  showToast('Handed off playback to remote speaker');
   return true;
 }
 
 export async function sendRemoteCommand(targetDeviceId, action, extra = {}) {
-  if (!channel || !targetDeviceId || targetDeviceId === connectDeviceId) return false;
+  if (!targetDeviceId || targetDeviceId === connectDeviceId) return false;
   const dev = detectDeviceLabel();
-  await channel.send({
-    type: 'broadcast',
-    event: 'connect_cmd',
-    payload: {
-      action,
-      targetId: targetDeviceId,
-      fromId: connectDeviceId,
-      fromName: dev.name,
-      ...extra,
-    },
-  });
+  const cmdId = `${connectDeviceId}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const packet = {
+    cmdId,
+    action,
+    targetId: targetDeviceId,
+    fromId: connectDeviceId,
+    fromName: dev.name,
+    ...extra,
+  };
+
+  if (bc) {
+    try { bc.postMessage({ type: 'connect_cmd', payload: packet }); } catch {}
+  }
+  if (channel && get(connectConnected)) {
+    channel.send({ type: 'broadcast', event: 'connect_cmd', payload: packet }).catch(() => {});
+  }
+  // Dual-send via HTTP relay so backgrounded/Face-ID devices receive commands cleanly
+  try {
+    const token = await getApiAuthToken();
+    if (token) {
+      fetch(`${API_BASE}/api/connect/command`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(packet),
+      }).catch(() => {});
+    }
+  } catch {}
   return true;
 }

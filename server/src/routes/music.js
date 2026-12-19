@@ -67,14 +67,18 @@ export async function registerMusicRoutes(app) {
   app.get('/api/home', async (req) => {
     const mood = String(req.query?.mood || 'all').toLowerCase();
 
-    let charts = listCollections({ type: 'charts', limit: 10 });
-    let featuredPlaylists = listCollections({ type: 'playlists', mood, limit: 16 });
-    if (featuredPlaylists.length === 0 && mood !== 'all') {
-      featuredPlaylists = listCollections({ type: 'playlists', mood: 'all', limit: 16 });
+    let charts = listCollections({ type: 'charts', limit: 12, minSongs: 5 });
+    let featuredPlaylists = listCollections({ type: 'playlists', mood, limit: 24, minSongs: 20 });
+    if (featuredPlaylists.length === 0) {
+      featuredPlaylists = listCollections({ type: 'playlists', mood, limit: 24, minSongs: 1 });
     }
-    let newReleases = listCollections({ type: 'albums', limit: 20 });
+    if (featuredPlaylists.length === 0 && mood !== 'all') {
+      featuredPlaylists = listCollections({ type: 'playlists', mood: 'all', limit: 24, minSongs: 1 });
+    }
+    const allPlaylists = listCollections({ type: 'playlists', mood: mood === 'all' ? 'all' : mood, limit: 80, minSongs: 15 });
+    let newReleases = listCollections({ type: 'albums', limit: 20, minSongs: 1 });
     let trending = getSongsByMood(mood, 36).map(attachProxyStreamUrl);
-    let artists = listArtists(12);
+    let artists = listArtists(16);
 
     // Cold-start edge case: if catalog DB is completely empty on very first hit, fetch quick batch live
     if (trending.length === 0 && featuredPlaylists.length === 0) {
@@ -116,6 +120,7 @@ export async function registerMusicRoutes(app) {
       editorialBanner,
       charts,
       featuredPlaylists,
+      allPlaylists,
       newReleases: newReleases.slice(0, 12),
       trendingAlbums: newReleases.slice(12, 24),
       trending,
@@ -126,6 +131,17 @@ export async function registerMusicRoutes(app) {
         lastSyncAt: stats.lastSync?.created_at || null,
       },
     };
+  });
+
+  // ── Full Public Playlists Explorer (50+ multi-genre playlists) ──────────────
+  app.get('/api/playlists', async (req) => {
+    const mood = String(req.query?.mood || 'all').toLowerCase();
+    const limit = Math.min(120, Math.max(10, parseInt(String(req.query?.limit || '65'), 10) || 65));
+    let playlists = listCollections({ type: 'playlists', mood, limit, minSongs: 15 });
+    if (playlists.length === 0 && mood !== 'all') {
+      playlists = listCollections({ type: 'playlists', mood: 'all', limit, minSongs: 15 });
+    }
+    return { playlists, total: playlists.length };
   });
 
   // ── Unified Search (Live Multi-Mirror -> Jamendo -> Persistent DB Fallback) ─
@@ -244,8 +260,15 @@ export async function registerMusicRoutes(app) {
     const { type, id } = req.params;
     const cached = getCollectionById(id) || (await fetchCollectionFromSupabase(id));
 
+    if (cached && (String(id).startsWith('syncy-') || (cached.songs && cached.songs.length >= 20))) {
+      return {
+        ...cached,
+        songs: (cached.songs || []).map(attachProxyStreamUrl),
+      };
+    }
+
     const live = await saavnGetCollection(type, id);
-    if (live && live.songs.length > 0) {
+    if (live && live.songs.length > 0 && (!cached || live.songs.length >= (cached.songs?.length || 0))) {
       upsertCollection(live, { moodTag: cached?.moodTag || 'all' });
       notifyUpstreamAlive();
       return {

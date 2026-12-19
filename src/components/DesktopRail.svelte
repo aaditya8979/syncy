@@ -1,16 +1,17 @@
 <script>
   import { currentView, navigateTo, playlists, liked, downloads, user } from '../lib/stores/app.js';
+  import Icon from './Icon.svelte';
 
   export let isAdmin = false;
 
   const navItems = [
-    { id: 'home', label: 'Home', icon: '⌂' },
-    { id: 'search', label: 'Search', icon: '⌕' },
-    { id: 'player', label: 'Now Playing', icon: '♫' },
-    { id: 'library', label: 'Your Library', icon: '☷' },
-    { id: 'rooms', label: 'Jam Rooms', icon: '◎' },
-    { id: 'wrapped', label: 'Syncy Wrapped', icon: '✦' },
-    { id: 'settings', label: 'Audio & Profile', icon: '⚙' },
+    { id: 'home', label: 'Home', icon: 'home' },
+    { id: 'search', label: 'Search', icon: 'search' },
+    { id: 'player', label: 'Now Playing', icon: 'music' },
+    { id: 'library', label: 'Your Library', icon: 'library' },
+    { id: 'rooms', label: 'Jam Rooms', icon: 'radio' },
+    { id: 'wrapped', label: 'Syncy Wrapped', icon: 'sparkles' },
+    { id: 'settings', label: 'Audio & Profile', icon: 'settings' },
   ];
 </script>
 
@@ -32,7 +33,7 @@
         class:active={$currentView.page === item.id}
         on:click={() => navigateTo(item.id)}
       >
-        <span style="width:18px;text-align:center;font-size:14px">{item.icon}</span>
+        <Icon name={item.icon} size={16} />
         <span>{item.label}</span>
       </button>
     {/each}
@@ -42,7 +43,7 @@
         class:active={$currentView.page === 'admin'}
         on:click={() => navigateTo('admin')}
       >
-        <span style="width:18px;text-align:center;font-size:14px">🛡</span>
+        <Icon name="shield" size={16} />
         <span>Admin</span>
       </button>
     {/if}
@@ -51,11 +52,17 @@
   <div class="dr-sec">
     <div class="dr-sec-title">Quick Collections</div>
     <button class="dr-pl" on:click={() => navigateTo('library', null, 'liked')}>
-      <span class="dr-pl-name">♥ Liked Songs</span>
+      <span class="dr-pl-name" style="display:flex;align-items:center;gap:8px">
+        <Icon name="heart" size={13} />
+        <span>Liked Songs</span>
+      </span>
       <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{$liked.length}</span>
     </button>
     <button class="dr-pl" on:click={() => navigateTo('library', null, 'offline')}>
-      <span class="dr-pl-name">↓ Offline Downloads</span>
+      <span class="dr-pl-name" style="display:flex;align-items:center;gap:8px">
+        <Icon name="download" size={13} />
+        <span>Offline Downloads</span>
+      </span>
       <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{Object.keys($downloads || {}).length}</span>
     </button>
   </div>
@@ -65,7 +72,10 @@
       <div class="dr-sec-title">Playlists</div>
       {#each $playlists as pl (pl.id)}
         <button class="dr-pl" on:click={() => navigateTo('library', pl.id, 'playlist')}>
-          <span class="dr-pl-name">{pl.pinned ? '📌 ' : ''}{pl.name}</span>
+          <span class="dr-pl-name" style="display:flex;align-items:center;gap:6px">
+            {#if pl.pinned}<Icon name="pin" size={11} filled={true} />{/if}
+            <span>{pl.name}</span>
+          </span>
           <span style="font-family:var(--fm);font-size:10px;color:var(--t3)">{pl.songs.length}</span>
         </button>
       {/each}

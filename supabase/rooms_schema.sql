@@ -15,6 +15,7 @@ create table if not exists public.rooms (
   updated_at   timestamptz not null default now(),
   created_at   timestamptz not null default now()
 );
+alter table public.rooms add column if not exists updated_at timestamptz not null default now();
 
 -- Auto-update `updated_at` on any row change (heartbeat for admin disconnect detection)
 create or replace function public.rooms_touch_updated_at()

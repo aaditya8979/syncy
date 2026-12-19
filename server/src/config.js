@@ -58,23 +58,34 @@ export const EDITORIAL_MOODS = [
   { id: 'indie',      label: 'Indie Gems',  queries: ['indian indie music', 'anuv jain prateek kuhad', 'coke studio india', 'indie pop hindi', 'lucky ali'] },
   { id: 'retro',      label: 'Retro Gold',  queries: ['90s bollywood classics', 'kishore kumar hits', 'ar rahman classics', 'lata mangeshkar hits', 'mohammed rafi hits', 'rd burman classics'] },
   { id: 'devotional', label: 'Devotional',  queries: ['bhakti songs hindi', 'hanuman chalisa', 'krishna bhajan', 'morning mantras', 'shiv bhajan'] },
+  { id: 'pop',        label: 'Pop & Global',queries: ['english top hits', 'weeknd taylor swift dua lipa', 'billboard pop hits', 'global viral top 50', 'r&b soul chill'] },
+  { id: 'rock',       label: 'Rock & Alt',  queries: ['indian rock bands', 'rock bollywood', 'amit trivedi rock', 'linkin park imagine dragons', 'alternatively indie rock'] },
+  { id: 'south',      label: 'South Vibes', queries: ['anirudh ravichander hits', 'telugu trending hits', 'tamil hits 2025', 'malayalam hits', 'kannada top songs'] },
 ];
 
 export const CURATED_PLAYLIST_QUERIES = [
   { mood: 'hindi',      query: 'top bollywood',        editorialTitle: 'Syncy Top 50 India' },
   { mood: 'hindi',      query: 'romantic hits',        editorialTitle: 'Late Night Romance' },
+  { mood: 'hindi',      query: 'arijit singh best',    editorialTitle: 'Arijit Singh Essentials' },
+  { mood: 'hindi',      query: 'bollywood sad songs',  editorialTitle: 'Heartbreak & Rain' },
   { mood: 'punjabi',    query: 'punjabi hits',         editorialTitle: 'Punjab Pulse' },
+  { mood: 'punjabi',    query: 'diljit karan aujla',   editorialTitle: 'Proper Punjabi Drip' },
   { mood: 'chill',      query: 'lofi hindi',           editorialTitle: 'Midnight Amber & Lo-Fi' },
   { mood: 'chill',      query: 'sufi hits',            editorialTitle: 'Sufi Sanctuary' },
+  { mood: 'chill',      query: 'jagjit singh ghazal',  editorialTitle: 'Velvet Ghazals' },
   { mood: 'party',      query: 'party songs',          editorialTitle: 'Afterhours Club Mix' },
   { mood: 'party',      query: 'dance hits bollywood', editorialTitle: 'Dancefloor Anthems' },
   { mood: 'workout',    query: 'workout mix',          editorialTitle: 'Adrenaline & Bass' },
   { mood: 'workout',    query: 'desi hip hop',         editorialTitle: 'Desi Bars & Beats' },
   { mood: 'indie',      query: 'indian indie',         editorialTitle: 'Velvet Indie Sessions' },
+  { mood: 'indie',      query: 'coke studio india',    editorialTitle: 'Acoustic Unplugged India' },
   { mood: 'retro',      query: '90s bollywood',        editorialTitle: 'Golden Era Classics' },
   { mood: 'retro',      query: 'ar rahman hits',       editorialTitle: 'Rahman Timeless' },
+  { mood: 'retro',      query: 'kishore kumar rafi',   editorialTitle: '70s & 80s Evergreen Gold' },
   { mood: 'devotional', query: 'bhakti',               editorialTitle: 'Sacred Morning Peace' },
-  { mood: 'all',        query: 'english top hits',     editorialTitle: 'Global Crossover' },
+  { mood: 'pop',        query: 'english top hits',     editorialTitle: 'Global Pop Crossover' },
+  { mood: 'rock',       query: 'indian rock',          editorialTitle: 'Rock & Stadium Anthems' },
+  { mood: 'south',      query: 'anirudh hits',         editorialTitle: 'South Blockbusters' },
 ];
 
 export const CURATED_ALBUM_QUERIES = [

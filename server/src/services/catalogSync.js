@@ -23,6 +23,7 @@ import {
 } from '../upstreams/saavn.js';
 import { cacheAudioForSong } from './audioCache.js';
 import { resolveLyrics } from '../upstreams/lyrics.js';
+import { curateGenrePlaylists50 } from './playlistCurator.js';
 
 let syncInProgress = false;
 let syncTimer = null;
@@ -183,6 +184,9 @@ export async function runCatalogSync(reason = 'scheduled', mode = null) {
         await resolveLyrics(s.id, s.title, s.artist);
       });
     }
+
+    // 7. Ensure 50+ multi-genre playlists (min 20 real playable songs each)
+    await curateGenrePlaylists50({ targetPerPlaylist: 25, fetchMissingFromSaavn: isFull }).catch(() => {});
 
     const status = syncedSongs > 0 || syncedCollections > 0 ? 'success' : 'degraded_upstream';
     lastSyncDegraded = status === 'degraded_upstream';

@@ -2,44 +2,37 @@
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { API_BASE } from '$lib/services/musicApi.js';
-  import { getApiAuthToken, navigateBack, showToast, liked, recentPlayed } from '$lib/stores/app.js';
+  import { user, getApiAuthToken, navigateBack, showToast, liked, recentPlayed } from '$lib/stores/app.js';
   import { playNow, startRadio } from '$lib/stores/player.js';
+  import Icon from '../components/Icon.svelte';
 
   let period = 'all'; // 'week' | 'month' | 'all'
   let loading = true;
   let slideIdx = 0;
   let summary = null;
   let exporting = false;
+  $: profileName = $user?.user_metadata?.username || $user?.email?.split('@')[0] || 'Listener';
 
   const SLIDE_COUNT = 5;
 
-  async function loadWrapped() {
-    loading = true;
+  function buildLocalSummary() {
+    const uid = $user?.id;
+    let localPlays = [];
     try {
-      const token = await getApiAuthToken();
-      if (token) {
-        const res = await fetch(`${API_BASE}/api/wrapped?period=${encodeURIComponent(period)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(6000),
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data?.summary) {
-            summary = data.summary;
-            loading = false;
-            return;
-          }
-        }
-      }
+      if (uid) localPlays = JSON.parse(localStorage.getItem(`syncy:${uid}:recent`) || '[]');
     } catch {}
-
-    // Fallback summary constructed from client-side listening footprint if server telemetry is empty
-    const rec = $recentPlayed || [];
+    const rec = localPlays.length ? localPlays : ($recentPlayed || []);
     const lik = $liked || [];
-    const combined = rec.length ? rec : lik;
-    summary = {
+    const seen = new Set();
+    const combined = [];
+    for (const s of [...rec, ...lik]) {
+      if (!s?.id || seen.has(String(s.id))) continue;
+      seen.add(String(s.id));
+      combined.push(s);
+    }
+    return {
       period,
-      totalMinutes: Math.max(0, Math.round(combined.reduce((a, s) => a + (s.duration || 210), 0) / 60)),
+      totalMinutes: Math.max(combined.length ? 1 : 0, Math.round(combined.reduce((a, s) => a + (s.duration || 210), 0) / 60)),
       totalPlays: combined.length,
       completedPlays: combined.length,
       uniqueTracks: combined.length,
@@ -63,9 +56,32 @@
         tagline: combined.length
           ? 'Your Obsidian soundprint grows with every play.'
           : 'Play a few tracks across Syncy to unlock your full soundprint.',
-        badge: '✦',
+        icon: 'sparkles',
       },
     };
+  }
+
+  async function loadWrapped() {
+    loading = true;
+    try {
+      const token = await getApiAuthToken();
+      if (token) {
+        const res = await fetch(`${API_BASE}/api/wrapped?period=${encodeURIComponent(period)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.summary && data.summary.totalPlays > 0) {
+            summary = data.summary;
+            loading = false;
+            return;
+          }
+        }
+      }
+    } catch {}
+
+    summary = buildLocalSummary();
     loading = false;
   }
 
@@ -120,7 +136,7 @@
 
       ctx.fillStyle = '#fbbf24';
       ctx.font = '700 22px monospace';
-      ctx.fillText(`SYNCY WRAPPED · ${period.toUpperCase()}`, 82, 108);
+      ctx.fillText(`SYNCY WRAPPED · ${profileName.toUpperCase()} · ${period.toUpperCase()}`, 82, 108);
 
       ctx.fillStyle = '#ffffff';
       ctx.font = '800 58px system-ui, -apple-system, sans-serif';
@@ -155,7 +171,7 @@
       ctx.fill();
       ctx.fillStyle = '#fde68a';
       ctx.font = '700 30px system-ui, -apple-system, sans-serif';
-      ctx.fillText(`${summary.aura?.badge || '✦'} ${summary.aura?.title || 'Obsidian Listener'}`, 112, 1118);
+      ctx.fillText(`${summary.aura?.title || 'Obsidian Listener'}`, 112, 1118);
 
       const blob = await new Promise((res) => c.toBlob(res, 'image/png'));
       const file = new File([blob], `syncy-wrapped-${period}.png`, { type: 'image/png' });
@@ -182,10 +198,16 @@
 
 <div class="wrapped-page">
   <header class="hdr">
-    <button class="ctrl-btn" on:click={navigateBack} aria-label="Back">←</button>
-    <div style="flex:1;font-family:var(--fd);font-size:16px;font-weight:800">Syncy Wrapped</div>
+    <button class="ctrl-btn" on:click={navigateBack} aria-label="Back">
+      <Icon name="arrowLeft" size={18} />
+    </button>
+    <div style="flex:1;min-width:0">
+      <div style="font-family:var(--fd);font-size:16px;font-weight:800;line-height:1.15">Syncy Wrapped</div>
+      <div style="font-family:var(--fm);font-size:10px;color:var(--a6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">@{profileName}</div>
+    </div>
     <button class="chip on" style="font-size:11.5px;padding:5px 12px" on:click={sharePoster} disabled={loading || exporting}>
-      {exporting ? 'Saving…' : '↗ Share Card'}
+      <Icon name="share" size={12} />
+      <span>{exporting ? 'Saving…' : 'Share Card'}</span>
     </button>
   </header>
 
@@ -269,7 +291,9 @@
                       <div style="font-size:14px;font-weight:700;color:var(--t1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{song.title}</div>
                       <div style="font-size:11px;color:var(--t3)">{song.artist} · {song.plays} plays</div>
                     </div>
-                    <button class="ibtn" title="Start Radio" on:click|stopPropagation={() => startRadio({ id: song.songId, title: song.title, artist: song.artist, coverUrl: song.coverUrl })}>✦</button>
+                    <button class="ibtn" title="Start Radio" on:click|stopPropagation={() => startRadio({ id: song.songId, title: song.title, artist: song.artist, coverUrl: song.coverUrl })}>
+                      <Icon name="sparkles" size={15} />
+                    </button>
                   </div>
                 {/each}
               </div>
@@ -292,7 +316,9 @@
             </div>
           {:else}
             <div class="sc-kicker">YOUR AUDIO AURA</div>
-            <div style="font-size:52px;margin:10px 0;color:var(--a4)">{summary.aura?.badge || '✦'}</div>
+            <div style="width:68px;height:68px;border-radius:50%;margin:14px auto;background:rgba(245,158,11,0.16);border:1px solid rgba(245,158,11,0.4);color:var(--a6);display:flex;align-items:center;justify-content:center">
+              <Icon name={summary.aura?.icon || 'sparkles'} size={32} />
+            </div>
             <div class="sc-heading" style="font-size:26px;background:linear-gradient(135deg,var(--a3),var(--r4));-webkit-background-clip:text;-webkit-text-fill-color:transparent">
               {summary.aura?.title || 'Obsidian Listener'}
             </div>
@@ -307,9 +333,13 @@
       {/key}
 
       <div style="display:flex;justify-content:space-between;gap:12px;margin-top:14px">
-        <button class="chip" style="flex:1;padding:11px;font-size:13px" on:click={prevSlide}>← Prev</button>
+        <button class="chip" style="flex:1;padding:11px;font-size:13px" on:click={prevSlide}>
+          <Icon name="arrowLeft" size={14} />
+          <span>Prev</span>
+        </button>
         <button class="btn-primary" style="flex:1;padding:11px;font-size:13px" on:click={nextSlide}>
-          {slideIdx + 1 === SLIDE_COUNT ? 'Replay ↻' : 'Next →'}
+          <span>{slideIdx + 1 === SLIDE_COUNT ? 'Replay' : 'Next'}</span>
+          <Icon name={slideIdx + 1 === SLIDE_COUNT ? 'refresh' : 'arrowRight'} size={14} />
         </button>
       </div>
     </div>

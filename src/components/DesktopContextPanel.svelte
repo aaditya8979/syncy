@@ -22,6 +22,7 @@
     selectConnectTarget,
   } from '../lib/services/connect.js';
   import Lyrics from './Lyrics.svelte';
+  import Icon from './Icon.svelte';
 
   const dispatch = createEventDispatcher();
   let tab = 'queue'; // 'queue' | 'lyrics' | 'dsp'
@@ -54,7 +55,8 @@
             style="width:100%;margin-top:8px;font-size:11px;padding:6px"
             on:click={() => startRadio($currentSong)}
           >
-            ✦ Start Song Radio
+            <Icon name="sparkles" size={12} />
+            <span>Start Song Radio</span>
           </button>
         </div>
       {/if}
@@ -80,9 +82,13 @@
                 </div>
               </button>
               {#if i > 0}
-                <button class="ibtn" style="width:22px;height:22px;font-size:10px" title="Move Up" on:click={() => reorderQueue(i, i - 1)}>↑</button>
+                <button class="ibtn" style="width:24px;height:24px;min-width:24px;min-height:24px" title="Move Up" on:click={() => reorderQueue(i, i - 1)}>
+                  <Icon name="arrowUp" size={11} />
+                </button>
               {/if}
-              <button class="ibtn" style="width:22px;height:22px;font-size:10px" title="Remove" on:click={() => removeFromQueue(i)}>✕</button>
+              <button class="ibtn" style="width:24px;height:24px;min-width:24px;min-height:24px" title="Remove" on:click={() => removeFromQueue(i)}>
+                <Icon name="close" size={11} />
+              </button>
             </div>
           {/each}
         </div>
@@ -134,8 +140,11 @@
           style="width:100%;padding:9px;font-size:12px;display:flex;align-items:center;justify-content:space-between"
           on:click={() => dispatch('openConnect')}
         >
-          <span>📡 Syncy Connect</span>
-          <span style="font-family:var(--fm);font-size:10.5px;color:var(--a3)">{peerCount} peer{peerCount === 1 ? '' : 's'}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px">
+            <Icon name="cast" size={13} />
+            <span>Syncy Connect</span>
+          </span>
+          <span style="font-family:var(--fm);font-size:10.5px;color:var(--a6)">{peerCount} peer{peerCount === 1 ? '' : 's'}</span>
         </button>
       </div>
     {/if}
@@ -144,8 +153,9 @@
   <div style="padding:10px 12px;border-top:1px solid rgba(255,255,255,0.06);background:rgba(6,6,14,0.85)">
     {#if $activeTargetDevice}
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
-        <span style="font-size:11px;font-weight:700;color:var(--a3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
-          📡 Controlling {$activeTargetDevice.name}
+        <span style="font-size:11px;font-weight:700;color:var(--a6);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-flex;align-items:center;gap:5px">
+          <Icon name="cast" size={12} />
+          <span>Controlling {$activeTargetDevice.name}</span>
         </span>
         <button class="chip on" style="font-size:10px;padding:2px 8px" on:click={() => selectConnectTarget(connectDeviceId)}>Switch Here</button>
       </div>
@@ -155,8 +165,11 @@
       style="width:100%;padding:8px 10px;font-size:11.5px;display:flex;align-items:center;justify-content:space-between"
       on:click={() => dispatch('openConnect')}
     >
-      <span>{$connectConnected ? '🟢' : '🟡'} Companion Mode</span>
-      <span style="font-family:var(--fm);font-size:10.5px;color:var(--a3)">{peerCount} device{peerCount === 1 ? '' : 's'}</span>
+      <span style="display:inline-flex;align-items:center;gap:7px">
+        <span style="width:7px;height:7px;border-radius:50%;background:{$connectConnected ? 'var(--g)' : 'var(--a5)'};box-shadow:0 0 8px {$connectConnected ? 'var(--g)' : 'var(--a5)'}"></span>
+        <span>Companion Mode</span>
+      </span>
+      <span style="font-family:var(--fm);font-size:10.5px;color:var(--a6)">{peerCount} device{peerCount === 1 ? '' : 's'}</span>
     </button>
   </div>
 </aside>

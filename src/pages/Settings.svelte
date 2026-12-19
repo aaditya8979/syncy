@@ -26,6 +26,7 @@
   import { logoutEverywhere } from '$lib/services/faceAuth.js';
   import { stopSyncyConnect } from '$lib/services/connect.js';
   import FaceScanner from '../components/FaceScanner.svelte';
+  import Icon from '../components/Icon.svelte';
 
   let storageText = 'Calculating…';
   let showFaceModal = false;
@@ -111,9 +112,14 @@
 
 <div class="settings-page">
   <header class="hdr">
-    <button class="ctrl-btn" on:click={navigateBack} aria-label="Back">←</button>
+    <button class="ctrl-btn" on:click={navigateBack} aria-label="Back">
+      <Icon name="arrowLeft" size={18} />
+    </button>
     <div style="flex:1;font-family:var(--fd);font-size:16px;font-weight:800">Audio & Profile Settings</div>
-    <button class="chip on" style="font-size:11px;padding:4px 10px" on:click={() => navigateTo('wrapped')}>✦ Wrapped</button>
+    <button class="chip on" style="font-size:11px;padding:4px 10px" on:click={() => navigateTo('wrapped')}>
+      <Icon name="sparkles" size={12} />
+      <span>Wrapped</span>
+    </button>
   </header>
 
   <div class="settings-body">
@@ -248,7 +254,9 @@
           <div style="font-family:var(--fd);font-size:16px;font-weight:800">Enroll Additional Face Angle</div>
           <div style="font-size:11.5px;color:var(--t3)">Improves Face ID accuracy in dim lighting or side angles</div>
         </div>
-        <button class="ibtn" on:click={() => (showFaceModal = false)}>✕</button>
+        <button class="ibtn" on:click={() => (showFaceModal = false)} aria-label="Close">
+          <Icon name="close" size={16} />
+        </button>
       </div>
       <FaceScanner active={true} busy={faceBusy} actionLabel="Capture Extra Angle" on:verified={handleEnrollFace} />
     </div>

@@ -122,6 +122,18 @@ if (typeof window !== 'undefined' && !_popListenerBound) {
   _popListenerBound = true;
 }
 
+let _viewScrolls = new Map();
+export function saveViewScroll(view, top = 0) {
+  if (!view?.page) return;
+  const k = `${view.page}|${view.id || ''}|${view.type || ''}`;
+  _viewScrolls.set(k, Math.max(0, Number(top) || 0));
+}
+export function getViewScroll(view) {
+  if (!view?.page) return 0;
+  const k = `${view.page}|${view.id || ''}|${view.type || ''}`;
+  return _viewScrolls.get(k) || 0;
+}
+
 export function canNavigateBack() {
   const cur = get(currentView);
   return (_pendingBackIdx !== null ? _pendingBackIdx : _navIdx) > 0 || cur.page !== 'home';

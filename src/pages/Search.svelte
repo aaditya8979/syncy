@@ -1,11 +1,12 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { searchMusic, searchJioSaavn, searchAll } from '$lib/services/musicApi.js';
   import { queue, playing, playNow, addToQueue } from '$lib/stores/player.js';
   import { toggleLike, addSongToPlaylist, downloadTrack, showToast, page, navigateTo } from '$lib/stores/app.js';
+  import { searchState, resetSearchQuery } from '$lib/stores/search.js';
   import SongRow from '../components/SongRow.svelte';
 
   const BROWSE = [
@@ -19,47 +20,124 @@
     { label: 'Party',     color: '#7c2d12', q: 'party songs 2024'    },
   ];
 
-  let q = '', results = [], loading = false, timer;
-  let trending = [], trendingLoading = false;
-  let catImages = {};
+  const SEARCH_TABS = [
+    { id: 'all', label: 'All' },
+    { id: 'songs', label: 'Songs' },
+    { id: 'artists', label: 'Artists' },
+    { id: 'albums', label: 'Albums' },
+    { id: 'playlists', label: 'Playlists' },
+  ];
+
+  let q = $searchState.q;
+  let loading = false, timer;
+  let trendingLoading = false;
   let inp;
-  let omniArtists = [], omniAlbums = [], omniPlaylists = [];
+  let bodyEl;
+
+  $: results = $searchState.results;
+  $: omniArtists = $searchState.omniArtists;
+  $: omniAlbums = $searchState.omniAlbums;
+  $: omniPlaylists = $searchState.omniPlaylists;
+  $: trending = $searchState.trending;
+  $: catImages = $searchState.catImages;
+  $: activeTab = $searchState.activeTab;
 
   $: {
+    const trimmed = q.trim();
+    searchState.update(s => (s.q === q ? s : { ...s, q }));
     clearTimeout(timer);
-    if (q.trim()) {
+
+    if (!trimmed) {
+      if ($searchState.lastFetchedQuery !== '' || $searchState.results.length > 0) {
+        searchState.update(s => ({
+          ...s,
+          lastFetchedQuery: '',
+          results: [],
+          omniArtists: [],
+          omniAlbums: [],
+          omniPlaylists: [],
+        }));
+      }
+      loading = false;
+    } else if (trimmed !== $searchState.lastFetchedQuery) {
       loading = true;
       timer = setTimeout(async () => {
         try {
           const [songResults, allResults] = await Promise.all([
-            searchMusic(q),
-            searchAll(q),
+            searchMusic(trimmed),
+            searchAll(trimmed),
           ]);
-          results = songResults;
-          omniArtists = allResults.artists ?? [];
-          omniAlbums = allResults.albums ?? [];
-          omniPlaylists = allResults.playlists ?? [];
+          searchState.update(s => ({
+            ...s,
+            lastFetchedQuery: trimmed,
+            results: songResults,
+            omniArtists: allResults.artists ?? [],
+            omniAlbums: allResults.albums ?? [],
+            omniPlaylists: allResults.playlists ?? [],
+          }));
+        } catch {
+          searchState.update(s => ({
+            ...s,
+            lastFetchedQuery: trimmed,
+            results: [],
+            omniArtists: [],
+            omniAlbums: [],
+            omniPlaylists: [],
+          }));
+        } finally {
+          loading = false;
         }
-        catch { results = []; omniArtists = []; omniAlbums = []; omniPlaylists = []; }
-        finally { loading = false; }
-      }, 380);
-    } else { results = []; omniArtists = []; omniAlbums = []; omniPlaylists = []; loading = false; }
+      }, 360);
+    } else {
+      loading = false;
+    }
   }
 
   onMount(async () => {
-    setTimeout(() => inp?.focus(), 200);
-    trendingLoading = true;
-    try { trending = await searchJioSaavn('trending bollywood hits 2024'); }
-    catch { trending = []; }
-    finally { trendingLoading = false; }
+    const savedScroll = get(searchState).scrollTop || 0;
+    await tick();
+    if (bodyEl && savedScroll > 0) {
+      bodyEl.scrollTop = savedScroll;
+    }
 
-    // Lazy-load one cover per browse category (fire-and-forget)
-    for (const cat of BROWSE) {
-      searchJioSaavn(cat.q).then(res => {
-        if (res[0]?.coverUrl) catImages = { ...catImages, [cat.label]: res[0].coverUrl };
-      }).catch(() => {});
+    if (!get(searchState).trendingLoaded) {
+      trendingLoading = true;
+      try {
+        const tRes = await searchJioSaavn('trending bollywood hits 2024');
+        searchState.update(s => ({ ...s, trending: tRes, trendingLoaded: true }));
+      } catch {
+        searchState.update(s => ({ ...s, trendingLoaded: true }));
+      } finally {
+        trendingLoading = false;
+      }
+
+      for (const cat of BROWSE) {
+        searchJioSaavn(cat.q).then(res => {
+          if (res[0]?.coverUrl) {
+            searchState.update(s => ({
+              ...s,
+              catImages: { ...s.catImages, [cat.label]: res[0].coverUrl },
+            }));
+          }
+        }).catch(() => {});
+      }
     }
   });
+
+  function onBodyScroll(e) {
+    const top = e.currentTarget.scrollTop;
+    searchState.update(s => ({ ...s, scrollTop: top }));
+  }
+
+  function setTab(id) {
+    searchState.update(s => ({ ...s, activeTab: id }));
+  }
+
+  function clearSearch() {
+    q = '';
+    resetSearchQuery();
+    inp?.focus();
+  }
 
   function onPlay(e) {
     const song = e.detail;
@@ -100,17 +178,26 @@
       {#if loading}
         <span class="srch-end"><span class="spinner" style="width:15px;height:15px;border-color:rgba(0,0,0,.15);border-top-color:#111"></span></span>
       {:else if q}
-        <button class="srch-end srch-clr" on:click={() => q = ''}>
+        <button class="srch-end srch-clr" on:click={clearSearch} aria-label="Clear search">
           <svg width="14" height="14" viewBox="0 0 12 12" fill="none" stroke="#555" stroke-width="2" stroke-linecap="round">
             <line x1="1" y1="1" x2="11" y2="11"/><line x1="11" y1="1" x2="1" y2="11"/>
           </svg>
         </button>
       {/if}
     </div>
+    {#if q.trim()}
+      <div style="display:flex;gap:6px;margin-top:9px;overflow-x:auto;scrollbar-width:none">
+        {#each SEARCH_TABS as st}
+          <button class="chip" class:on={activeTab === st.id} style="font-size:11px;padding:4px 10px" on:click={() => setTab(st.id)}>
+            {st.label}
+          </button>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <!-- Scrollable body -->
-  <div class="srch-body">
+  <div class="srch-body" bind:this={bodyEl} on:scroll={onBodyScroll}>
     {#if !q}
       <!-- Discover: horizontal portrait cards from trending -->
       {#if trendingLoading}
@@ -167,7 +254,7 @@
       </div>
     {:else}
       <!-- Artists (circular) -->
-      {#if omniArtists.length > 0}
+      {#if omniArtists.length > 0 && (activeTab === 'all' || activeTab === 'artists')}
         <div class="browse-heading" style="font-size:16px">Artists</div>
         <div class="omni-row">
           {#each omniArtists as artist (artist.id)}
@@ -183,7 +270,7 @@
       {/if}
 
       <!-- Albums (square) -->
-      {#if omniAlbums.length > 0}
+      {#if omniAlbums.length > 0 && (activeTab === 'all' || activeTab === 'albums')}
         <div class="browse-heading" style="font-size:16px">Albums</div>
         <div class="omni-row">
           {#each omniAlbums as album (album.id)}
@@ -199,7 +286,7 @@
       {/if}
 
       <!-- Playlists (square) -->
-      {#if omniPlaylists.length > 0}
+      {#if omniPlaylists.length > 0 && (activeTab === 'all' || activeTab === 'playlists')}
         <div class="browse-heading" style="font-size:16px">Playlists</div>
         <div class="omni-row">
           {#each omniPlaylists as pl (pl.id)}
@@ -215,10 +302,10 @@
       {/if}
 
       <!-- Songs -->
-      {#if results.length > 0}
+      {#if results.length > 0 && (activeTab === 'all' || activeTab === 'songs')}
         <div class="browse-heading" style="font-size:16px">Songs</div>
         {#each results as song, i (song.id)}
-          <div in:fly={{ y:8, duration:200, easing: cubicOut, delay:Math.min(i*20, 200) }}>
+          <div in:fly={{ y:8, duration:180, easing: cubicOut, delay:Math.min(i*15, 160) }}>
             <SongRow {song} index={i+1}
               on:play={onPlay} on:like={onLike} on:download={onDL} on:addtopl={onAddPL}
             />

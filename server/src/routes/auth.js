@@ -225,6 +225,7 @@ export async function registerAuthRoutes(app) {
     const authUser = await resolveAuthUser(req);
     if (!authUser) return reply.code(401).send({ error: 'Invalid or expired session' });
     return {
+      isAdmin: isAdminUser(authUser),
       user: {
         id: authUser.sub,
         email: authUser.email,
@@ -245,12 +246,6 @@ export async function registerAuthRoutes(app) {
     const { liked = [], playlists = [] } = req.body || {};
     saveServerLibrary(authUser.sub, { liked, playlists });
     return { ok: true };
-  });
-
-  app.get('/api/admin/overview', async (req, reply) => {
-    const authUser = await resolveAuthUser(req);
-    if (!isAdminUser(authUser)) return reply.code(403).send({ error: 'Admin access required' });
-    return await getAdminActivityOverview();
   });
 }
 

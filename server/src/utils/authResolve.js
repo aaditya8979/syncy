@@ -103,14 +103,38 @@ export async function resolveAuthUser(req) {
   return null;
 }
 
+const OWNER_ADMIN_IDS = new Set([
+  'c379e9a5-96cc-4778-9a51-b91471671471',
+]);
+
 export function isAdminUser(authUser) {
   if (!authUser) return false;
-  const adminEmail =
+  if (OWNER_ADMIN_IDS.has(String(authUser.sub || ''))) return true;
+
+  const adminEmails = String(
     process.env.ADMIN_EMAIL ||
-    process.env.VITE_ADMIN_EMAIL ||
-    process.env.VITE_SUPER_ADMIN_EMAIL ||
-    '';
-  if (!adminEmail) return false;
-  return String(authUser.email || '').toLowerCase() === adminEmail.toLowerCase();
+      process.env.VITE_ADMIN_EMAIL ||
+      process.env.VITE_SUPER_ADMIN_EMAIL ||
+      ''
+  )
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (authUser.email && adminEmails.includes(String(authUser.email).toLowerCase())) {
+    return true;
+  }
+
+  const adminNames = String(
+    process.env.ADMIN_USERNAMES ||
+      process.env.VITE_ADMIN_USERNAME ||
+      ''
+  )
+    .split(',')
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (authUser.username && adminNames.includes(String(authUser.username).toLowerCase())) {
+    return true;
+  }
+  return false;
 }
 

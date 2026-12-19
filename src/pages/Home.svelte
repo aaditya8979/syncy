@@ -1,14 +1,15 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import WaveCanvas from '../components/WaveCanvas.svelte';
   import SongRow from '../components/SongRow.svelte';
-  import { user, page, playlists, liked, recentPlayed, isOnline, showToast, navigateTo } from '$lib/stores/app.js';
-  import { queue, qIdx, playing, playNow, playSong, addToQueue } from '$lib/stores/player.js';
+  import Icon from '../components/Icon.svelte';
+  import { user, page, currentView, playlists, liked, recentPlayed, isOnline, showToast, navigateTo, saveViewScroll, getViewScroll } from '$lib/stores/app.js';
+  import { queue, qIdx, playing, playNow, playSong, playPlaylist, addToQueue } from '$lib/stores/player.js';
   import { signOut } from '$lib/services/supabase.js';
   import { logoutEverywhere } from '$lib/services/faceAuth.js';
-  import { fetchHomeModules, getCollection } from '$lib/services/musicApi.js';
+  import { fetchHomeModules, peekHomeModules, getCollection } from '$lib/services/musicApi.js';
 
   const hour = new Date().getHours();
   const greet = hour < 5 ? 'Late night' : hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
@@ -17,8 +18,10 @@
   $: name    = rawName.length > 14 ? rawName.slice(0,13)+'…' : rawName;
   $: initial = rawName.charAt(0).toUpperCase();
 
-  let mounted = false, mood = 'all', homeLoading = true, offlineCached = false;
-  let moods = [
+  const cachedHome = peekHomeModules('all');
+  let mounted = !!cachedHome, mood = 'all', homeLoading = !cachedHome, offlineCached = false;
+  let scrollEl;
+  let moods = cachedHome?.moods?.length ? cachedHome.moods : [
     { id: 'all', label: 'All' },
     { id: 'hindi', label: 'Hindi Hits' },
     { id: 'punjabi', label: 'Punjabi' },
@@ -29,16 +32,24 @@
     { id: 'retro', label: 'Retro Gold' },
     { id: 'devotional', label: 'Devotional' },
   ];
-  let editorialBanner = null;
-  let charts = [], featuredPlaylists = [], newReleases = [], trending = [], trendingAlbums = [], artists = [];
-  let cacheMeta = null;
+  let editorialBanner = cachedHome?.editorialBanner || null;
+  let charts = cachedHome?.charts || [];
+  let featuredPlaylists = cachedHome?.featuredPlaylists || [];
+  let allPlaylists = cachedHome?.allPlaylists || [];
+  let newReleases = cachedHome?.newReleases || [];
+  let trending = cachedHome?.trending || [];
+  let trendingAlbums = cachedHome?.trendingAlbums || [];
+  let artists = cachedHome?.artists || [];
+  let cacheMeta = cachedHome?.cacheMeta || null;
+  let showAllPlaylists = false;
 
   $: quickItems = ($recentPlayed.length > 0 ? $recentPlayed : $liked).slice(0, 4);
   $: featCard   = editorialBanner || featuredPlaylists[0] || null;
   $: horizItems = featuredPlaylists.filter(p => p.id !== featCard?.id);
 
   async function loadHome(selectedMood = 'all') {
-    homeLoading = true;
+    const pre = peekHomeModules(selectedMood);
+    if (!pre) homeLoading = true;
     const safetyTimer = setTimeout(() => { homeLoading = false; }, 7000);
     try {
       const d = await fetchHomeModules(selectedMood);
@@ -46,6 +57,7 @@
       editorialBanner   = d.editorialBanner;
       charts            = d.charts ?? [];
       featuredPlaylists = d.featuredPlaylists ?? [];
+      allPlaylists      = d.allPlaylists ?? d.featuredPlaylists ?? [];
       newReleases       = d.newReleases ?? [];
       trending          = d.trending ?? [];
       trendingAlbums    = d.trendingAlbums ?? [];
@@ -56,8 +68,11 @@
     finally { homeLoading = false; clearTimeout(safetyTimer); }
   }
 
-  onMount(() => {
-    setTimeout(() => mounted = true, 60);
+  onMount(async () => {
+    mounted = true;
+    await tick();
+    const saved = getViewScroll({ page: 'home' });
+    if (scrollEl && saved > 0) scrollEl.scrollTop = saved;
     loadHome('all');
   });
 
@@ -86,9 +101,7 @@
     const cType = item.collectionType || (item.type === 'album' ? 'albums' : 'playlists');
     const col = await getCollection(cType, item.id);
     if (col?.songs?.length) {
-      queue.set(col.songs);
-      qIdx.set(0);
-      playSong(col.songs[0]);
+      playPlaylist(col.songs, 0);
       page.set('player');
     } else {
       navigateTo('collection', item.id, cType);
@@ -134,7 +147,10 @@
         <div class="live-dot"></div>LIVE
       </div>
     {/if}
-    <button class="chip" style="padding:4px 9px;font-size:11px" title="Syncy Wrapped" on:click={() => navigateTo('wrapped')}>✦ Wrapped</button>
+    <button class="chip" style="padding:4px 10px;font-size:11px" title="Syncy Wrapped" on:click={() => navigateTo('wrapped')}>
+      <Icon name="sparkles" size={12} />
+      <span>Wrapped</span>
+    </button>
     <button class="ibtn" style="width:32px;height:32px" title="Audio & Profile Settings" on:click={() => navigateTo('settings')}>
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
@@ -144,7 +160,7 @@
     </button>
   </header>
 
-  <div class="h-scroll">
+  <div class="h-scroll" bind:this={scrollEl} on:scroll={e => saveViewScroll({ page: 'home' }, e.currentTarget.scrollTop)}>
     {#if mounted}
       <div class="hero" in:fly={{ y:20, duration:460, easing:cubicOut, delay:60 }}>
         <div class="hero-greet">{greet}</div>
@@ -216,18 +232,37 @@
     {#if !homeLoading && horizItems.length > 0}
       <div class="section" in:fly={{ y:12, duration:360, easing:cubicOut, delay:190 }}>
         <div class="sec-hdr">
-          <span class="sec-label">CURATED PLAYLISTS</span>
-          <button class="sec-link" on:click={() => page.set('search')}>Explore →</button>
+          <span class="sec-label">CURATED PLAYLISTS ({allPlaylists.length || horizItems.length})</span>
+          <div style="display:flex;align-items:center;gap:10px">
+            {#if allPlaylists.length > 10}
+              <button class="sec-link" on:click={() => (showAllPlaylists = !showAllPlaylists)}>
+                {showAllPlaylists ? 'Compact' : `All ${allPlaylists.length} Mixes`}
+              </button>
+            {/if}
+            <button class="sec-link" on:click={() => page.set('search')}>Explore →</button>
+          </div>
         </div>
-        <div class="h-row">
-          {#each horizItems as item (item.id)}
-            <button class="h-card" on:click={() => navigateTo('collection', item.id, 'playlists')}>
-              <div class="h-art">{#if item.coverUrl}<img src={item.coverUrl} alt="" loading="lazy" />{/if}</div>
-              <div class="h-card-title">{item.title}</div>
-              <div class="h-card-sub">{item.subtitle || `${item.songCount || ''} tracks`}</div>
-            </button>
-          {/each}
-        </div>
+        {#if showAllPlaylists}
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:12px">
+            {#each allPlaylists as item (item.id)}
+              <button class="h-card" style="width:100%" on:click={() => navigateTo('collection', item.id, 'playlists')}>
+                <div class="h-art" style="width:100%;height:auto;aspect-ratio:1">{#if item.coverUrl}<img src={item.coverUrl} alt="" loading="lazy" />{/if}</div>
+                <div class="h-card-title">{item.title}</div>
+                <div class="h-card-sub">{item.songCount ? `${item.songCount} songs` : item.subtitle}</div>
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <div class="h-row">
+            {#each horizItems as item (item.id)}
+              <button class="h-card" on:click={() => navigateTo('collection', item.id, 'playlists')}>
+                <div class="h-art">{#if item.coverUrl}<img src={item.coverUrl} alt="" loading="lazy" />{/if}</div>
+                <div class="h-card-title">{item.title}</div>
+                <div class="h-card-sub">{item.songCount ? `${item.songCount} songs` : item.subtitle}</div>
+              </button>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
 
@@ -252,7 +287,7 @@
         <div class="sec-hdr">
           <span class="sec-label">TRENDING NOW</span>
           <button class="sec-link" on:click={() => {
-            queue.set(trending.slice(0, 20)); qIdx.set(0); playSong(trending[0]); page.set('player');
+            playPlaylist(trending.slice(0, 20), 0); page.set('player');
           }}>Play All →</button>
         </div>
         <div class="trend-list">
@@ -327,7 +362,7 @@
         </div>
         <div class="h-row">
           {#each $playlists.slice(0,6) as pl (pl.id)}
-            <button class="h-card" on:click={() => page.set('library')}>
+            <button class="h-card" on:click={() => navigateTo('library', pl.id, 'playlist')}>
               <div class="h-art">{#if pl.songs[0]?.coverUrl}<img src={pl.songs[0].coverUrl} alt="" />{/if}</div>
               <div class="h-card-title">{pl.name}</div>
               <div class="h-card-sub">{pl.songs.length} songs</div>

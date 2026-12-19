@@ -2,6 +2,7 @@
   import { createEventDispatcher } from 'svelte';
   import { playing, currentSong, addToQueue, playNow, playNext, startRadio } from '$lib/stores/player.js';
   import { liked, playlists, showToast, addSongToPlaylist, toggleLike, page, downloadTrack, downloads, shareItem } from '$lib/stores/app.js';
+  import Icon from './Icon.svelte';
 
   export let song;
   export let index    = null;
@@ -239,16 +240,16 @@
           {#if showMore}
             <div class="pl-dropdown">
               <button class="pl-opt" on:click={() => { showMore = false; playNow(song); page.set('player'); }}>
-                <span class="pl-opt-name">▶ Play Now</span>
+                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="play" size={12} /><span>Play Now</span></span>
               </button>
               <button class="pl-opt" on:click={() => { showMore = false; playNext(song); showToast(`"${song.title}" plays next`); }}>
-                <span class="pl-opt-name">⏭ Play Next</span>
+                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="skipNext" size={12} /><span>Play Next</span></span>
               </button>
               <button class="pl-opt" on:click={() => { showMore = false; startRadio(song); }}>
-                <span class="pl-opt-name">✦ Start Song Radio</span>
+                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="sparkles" size={12} /><span>Start Song Radio</span></span>
               </button>
               <button class="pl-opt" on:click={() => { showMore = false; shareItem(song.id, 'track'); }}>
-                <span class="pl-opt-name">↗ Share Track</span>
+                <span class="pl-opt-name" style="display:flex;align-items:center;gap:8px"><Icon name="share" size={12} /><span>Share Track</span></span>
               </button>
             </div>
           {/if}

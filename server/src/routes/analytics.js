@@ -9,7 +9,7 @@ export async function registerAnalyticsRoutes(app) {
     const body = req.body || {};
     if (!body.songId) return reply.code(400).send({ error: 'songId required' });
 
-    const saved = recordPlayEvent(authUser.sub, body);
+    const saved = await recordPlayEvent(authUser.sub, body);
     return { ok: true, event: saved };
   });
 

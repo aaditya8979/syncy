@@ -1,200 +1,269 @@
 <script>
-  import { onMount, createEventDispatcher } from 'svelte';
-  import { fly, fade, scale } from 'svelte/transition';
+  import { createEventDispatcher } from 'svelte';
+  import { scale } from 'svelte/transition';
   import { backOut } from 'svelte/easing';
-  import { user, showToast } from '$lib/stores/app.js';
-  import { listRooms, createRoom } from '$lib/services/supabase.js';
+  import { showToast } from '$lib/stores/app.js';
+  import { createRoomApi, joinRoomApi } from '$lib/services/room.js';
+  import Icon from '../components/Icon.svelte';
 
   const D = createEventDispatcher();
-  let rooms = [], loading = true, showCreate = false;
   let newName = '', newPass = '', creating = false;
-  let joinId = '';
+  let joinInput = '', joining = false;
+  let needPassRoomId = '', needPassRoomName = '', joinPasscode = '';
 
-  onMount(load);
-
-  async function load() {
-    loading = true;
-    rooms = await listRooms();
-    loading = false;
+  function extractRoomId(raw) {
+    const clean = String(raw || '').trim();
+    if (!clean) return '';
+    if (clean.includes('room=')) {
+      return clean.replace(/^.*[?&]room=/, '').split('&')[0].trim();
+    }
+    return clean;
   }
 
   async function doCreate() {
-    if (!newName.trim()) { showToast('Enter a room name'); return; }
+    if (!newName.trim() || creating) { showToast('Enter a session name'); return; }
     creating = true;
     try {
-      const r = await createRoom(newName.trim(), $user.id, newPass.trim() || undefined);
-      showToast(`Room "${r.name}" created!`);
-      showCreate = false;
-      newName = ''; newPass = '';
+      const r = await createRoomApi(newName, newPass);
+      const origin = typeof window !== 'undefined' && window.location.origin.startsWith('http')
+        ? window.location.origin
+        : 'https://syncy-tau.vercel.app';
+      const invite = `${origin}?room=${r.id}`;
+      try { await navigator.clipboard?.writeText(invite); } catch {}
+      showToast('Session created — invite link copied');
+      newName = '';
+      newPass = '';
       D('enter', r.id);
-    } catch(e) {
-      showToast(`Error: ${e.message}`);
+    } catch (e) {
+      showToast(e.message || 'Could not create session');
     } finally {
       creating = false;
     }
   }
 
-  function doJoin() {
-    const raw = joinId.trim();
-    // Accept full URL or bare UUID
-    const id = raw.replace(/^.*[?&]room=/, '').split('&')[0];
-    if (!id) { showToast('Paste a valid room ID'); return; }
-    D('enter', id);
+  async function doJoin() {
+    const id = extractRoomId(joinInput);
+    if (!id || joining) { showToast('Paste a valid invite link or room ID'); return; }
+    joining = true;
+    try {
+      await joinRoomApi(id, needPassRoomId === id ? joinPasscode : '');
+      needPassRoomId = '';
+      joinPasscode = '';
+      joinInput = '';
+      D('enter', id);
+    } catch (e) {
+      if (e.requiresPasscode) {
+        needPassRoomId = id;
+        needPassRoomName = e.roomName || 'Private Session';
+        showToast(e.message || 'Enter passcode to join');
+      } else {
+        showToast(e.message || 'Could not enter session');
+      }
+    } finally {
+      joining = false;
+    }
   }
 </script>
 
-<div style="height:100%;display:flex;flex-direction:column;overflow:hidden;background:var(--bg0)">
+<div class="rooms-shell">
   <header class="hdr">
     <div style="display:flex;flex-direction:column;flex:1">
-      <div class="wordmark" style="font-size:15px">Rooms</div>
-      <div style="font-family:var(--fm);font-size:9px;color:var(--t3)">Listen together · WiFi sync</div>
+      <div class="wordmark" style="font-size:15px">Jam Rooms</div>
+      <div style="font-family:var(--fm);font-size:9.5px;color:var(--t3)">Private invite-only · Real-time audio sync</div>
     </div>
-    <button class="hdr-btn" on:click={() => showCreate = !showCreate}>
-      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-      </svg>
-      Create
-    </button>
-    <button class="ibtn" on:click={load} title="Refresh" style="width:32px;height:32px">
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-        <polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 .49-8.5"/>
-      </svg>
-    </button>
   </header>
 
-  <div style="flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:10px">
-
-    <!-- Create form -->
-    {#if showCreate}
-      <div class="create-panel" in:scale={{ duration:220, easing:backOut }}>
-        <div class="cp-hdr">
-          <span style="font-family:var(--fn);font-size:14px;font-weight:700">New room</span>
-          <button class="ibtn" on:click={() => showCreate=false}>
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-              <line x1="1" y1="1" x2="11" y2="11"/><line x1="11" y1="1" x2="1" y2="11"/>
-            </svg>
-          </button>
-        </div>
-        <div class="cp-body">
-          <div>
-            <label class="auth-label" for="rn-name">Room name *</label>
-            <input id="rn-name" class="inp" bind:value={newName}
-              placeholder="Friday vibes, Chill zone…"
-              on:keydown={e => e.key==='Enter' && doCreate()} />
-          </div>
-          <div>
-            <label class="auth-label" for="rn-pass">Passcode (optional)</label>
-            <input id="rn-pass" class="inp" bind:value={newPass} placeholder="Leave empty = public" />
-          </div>
-          <button class="btn-primary" style="width:100%;padding:12px" on:click={doCreate} disabled={creating||!newName.trim()}>
-            {#if creating}
-              <span class="spinner" style="width:15px;height:15px;margin:0 auto"></span>
-            {:else}
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-                <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
-              </svg>
-              Create room
-            {/if}
-          </button>
-        </div>
+  <div class="rooms-body">
+    <!-- Hero explanation -->
+    <div class="rooms-hero">
+      <div class="rh-badge">
+        <Icon name="lock" size={14} />
+        <span>PRIVATE INVITE SESSIONS</span>
       </div>
-    {/if}
-
-    <!-- Join by ID / link -->
-    <div class="join-bar">
-      <input class="inp" style="flex:1;border-radius:100px;font-size:13px"
-        bind:value={joinId} placeholder="Paste room ID or invite link…"
-        on:keydown={e => e.key==='Enter' && doJoin()} />
-      <button class="btn-primary" style="flex-shrink:0;padding:10px 18px;border-radius:100px"
-        on:click={doJoin} disabled={!joinId.trim()}>
-        Join
-      </button>
+      <h1 class="rh-title">Listen together via invite link</h1>
+      <p class="rh-sub">
+        Jam Rooms stay hidden from public feeds. Paste a friend's invite link to jump straight in, or create a session to generate your shareable link.
+      </p>
     </div>
 
-    <!-- Room list label -->
-    <div style="font-family:var(--fm);font-size:9.5px;color:var(--t3);letter-spacing:.12em;text-transform:uppercase;padding:2px 2px 0">
-      Active rooms ({rooms.length})
-    </div>
-
-    {#if loading}
-      {#each [1,2,3] as _}
-        <div class="room-tile">
-          <div class="skel" style="width:48px;height:48px;border-radius:14px;flex-shrink:0"></div>
-          <div style="flex:1;display:flex;flex-direction:column;gap:7px">
-            <div class="skel" style="width:55%;height:13px"></div>
-            <div class="skel" style="width:35%;height:10px"></div>
-          </div>
-        </div>
-      {/each}
-    {:else if rooms.length === 0}
-      <div style="padding:40px;text-align:center;color:var(--t3);font-size:13px;line-height:1.7">
-        No rooms yet.<br/>Create the first one and invite friends!
+    <!-- Join by Invite Link / Room ID -->
+    <section class="room-card">
+      <div class="rc-hdr">
+        <Icon name="link" size={16} />
+        <span>Join with Invite Link</span>
       </div>
-    {:else}
-      {#each rooms as r, i}
-        <button class="room-tile" in:fly={{ y:8, duration:200, delay:i*35 }}
-          on:click={() => D('enter', r.id)}>
-          <div class="rt-icon" class:playing={r.status==='playing'}>
-            {#if r.status === 'playing'}
-              <div class="eq" style="transform:scale(1.1)">
-                <div class="eq-bar" style="--d:.38s;--delay:0s"></div>
-                <div class="eq-bar" style="--d:.44s;--delay:.06s"></div>
-                <div class="eq-bar" style="--d:.36s;--delay:.12s"></div>
-              </div>
-            {:else}
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/>
-                <circle cx="9" cy="7" r="4"/>
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>
-              </svg>
-            {/if}
-          </div>
-          <div style="flex:1;text-align:left;min-width:0">
-            <div style="font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{r.name}</div>
-            <div style="display:flex;align-items:center;gap:6px;margin-top:3px">
-              <span style="font-size:11.5px;color:var(--t3)">{r.status==='playing'?'▶ Playing':'Idle'}</span>
-              <span style="font-size:9px;color:var(--t4)">·</span>
-              <span style="font-size:11px;color:var(--t3)">{(r.has_passcode ?? r.passcode) ? '🔒 Private' : 'Public'}</span>
-              {#if r.host_id === $user?.id}
-                <span style="font-family:var(--fm);font-size:9px;color:var(--a5);letter-spacing:.06em">YOUR ROOM</span>
-              {/if}
-            </div>
-          </div>
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="color:var(--t4);flex-shrink:0">
-            <path d="M5 12h14M12 5l7 7-7 7"/>
-          </svg>
+      <div class="join-bar">
+        <input
+          class="inp"
+          style="flex:1;border-radius:100px;font-size:13px"
+          bind:value={joinInput}
+          placeholder="Paste room invite link or room ID…"
+          on:keydown={e => e.key === 'Enter' && doJoin()}
+        />
+        <button
+          class="btn-primary"
+          style="flex-shrink:0;padding:11px 20px;border-radius:100px"
+          on:click={doJoin}
+          disabled={joining || !joinInput.trim()}
+        >
+          {#if joining}
+            <span class="spinner" style="width:14px;height:14px"></span>
+          {:else}
+            Enter
+          {/if}
         </button>
-      {/each}
-    {/if}
+      </div>
+
+      {#if needPassRoomId}
+        <div class="pass-prompt" in:scale={{ duration: 180, easing: backOut }}>
+          <div style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--a6);font-weight:600">
+            <Icon name="lock" size={13} />
+            <span>Passcode required for {needPassRoomName}</span>
+          </div>
+          <div style="display:flex;gap:8px">
+            <input
+              class="inp"
+              type="password"
+              bind:value={joinPasscode}
+              placeholder="Enter room passcode…"
+              on:keydown={e => e.key === 'Enter' && doJoin()}
+              style="flex:1"
+            />
+            <button class="chip on" style="padding:0 16px" on:click={doJoin} disabled={joining}>Unlock</button>
+          </div>
+        </div>
+      {/if}
+    </section>
+
+    <!-- Create New Jam Session -->
+    <section class="room-card">
+      <div class="rc-hdr">
+        <Icon name="radio" size={16} />
+        <span>Host a New Jam Session</span>
+      </div>
+      <div class="cp-body">
+        <div>
+          <label class="auth-label" for="rn-name">Session Name</label>
+          <input
+            id="rn-name"
+            class="inp"
+            bind:value={newName}
+            placeholder="Friday late-night mix, Road trip…"
+            on:keydown={e => e.key === 'Enter' && doCreate()}
+          />
+        </div>
+        <div>
+          <label class="auth-label" for="rn-pass">Passcode (Optional)</label>
+          <input
+            id="rn-pass"
+            class="inp"
+            type="password"
+            bind:value={newPass}
+            placeholder="Leave blank to allow anyone with the link"
+          />
+        </div>
+        <button
+          class="btn-primary"
+          style="width:100%;padding:12px"
+          on:click={doCreate}
+          disabled={creating || !newName.trim()}
+        >
+          {#if creating}
+            <span class="spinner" style="width:15px;height:15px;margin:0 auto"></span>
+          {:else}
+            <Icon name="plus" size={14} />
+            <span>Create Room & Copy Link</span>
+          {/if}
+        </button>
+      </div>
+    </section>
   </div>
 </div>
 
 <style>
-  .join-bar { display:flex;gap:8px;align-items:center; }
-
-  .create-panel {
-    background:var(--bg2);border:1px solid var(--br2);border-radius:var(--r-l);
-    overflow:hidden;position:relative;
+  .rooms-shell {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg0);
   }
-  .create-panel::before {
-    content:'';position:absolute;top:0;left:0;right:0;height:1px;
-    background:linear-gradient(90deg,transparent,var(--a4),var(--r4),transparent);
+  .rooms-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 16px 36px;
+    max-width: 560px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
   }
-  .cp-hdr { display:flex;align-items:center;justify-content:space-between;padding:14px 16px 10px; }
-  .cp-body { padding:0 16px 16px;display:flex;flex-direction:column;gap:12px; }
-
-  .room-tile {
-    display:flex;align-items:center;gap:13px;padding:13px 14px;
-    background:var(--sur);border:1px solid var(--brd);border-radius:var(--r-m);
-    cursor:pointer;width:100%;transition:all .18s;
+  .rooms-hero {
+    padding: 6px 2px 4px;
   }
-  .room-tile:hover { border-color:var(--br2);background:var(--su2);transform:translateY(-2px);box-shadow:0 6px 24px rgba(0,0,0,.35); }
-  .room-tile:active { transform:scale(.98); }
-  .rt-icon {
-    width:48px;height:48px;border-radius:14px;flex-shrink:0;
-    background:linear-gradient(135deg,var(--r2),var(--a3));
-    display:flex;align-items:center;justify-content:center;color:#fff;
-    transition:box-shadow .2s;
+  .rh-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.3);
+    color: var(--a6);
+    font-family: var(--fm);
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    margin-bottom: 10px;
   }
-  .rt-icon.playing { box-shadow:0 0 0 2px rgba(245,158,11,.5),0 4px 18px rgba(245,158,11,.3); }
+  .rh-title {
+    font-family: var(--fn);
+    font-size: 22px;
+    font-weight: 800;
+    color: var(--t1);
+    line-height: 1.25;
+  }
+  .rh-sub {
+    font-size: 12.5px;
+    color: var(--t2);
+    margin-top: 6px;
+    line-height: 1.55;
+  }
+  .room-card {
+    background: var(--bg2);
+    border: 1px solid var(--br2);
+    border-radius: var(--r-l);
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .rc-hdr {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--fn);
+    font-size: 14px;
+    font-weight: 800;
+    color: var(--t1);
+  }
+  .join-bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .cp-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .pass-prompt {
+    padding: 12px;
+    border-radius: var(--r-m);
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.25);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
 </style>

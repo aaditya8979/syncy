@@ -2,28 +2,46 @@
   import { onMount } from 'svelte';
   import { fly, fade } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { getArtistDetails } from '$lib/services/musicApi.js';
-  import { page, showToast, navigateTo, navigateBack } from '$lib/stores/app.js';
-  import { queue, qIdx, playing, playNow, addToQueue, playSong, startRadio } from '$lib/stores/player.js';
+  import { getArtistDetails, peekArtistDetails } from '$lib/services/musicApi.js';
+  import { page, showToast, navigateTo, navigateBack, saveViewScroll, getViewScroll } from '$lib/stores/app.js';
+  import { queue, qIdx, playing, playNow, addToQueue, playSong, playPlaylist, startRadio } from '$lib/stores/player.js';
   import { extractCoverColor, DEFAULT_THEME } from '$lib/utils/colorExtract.js';
   import SongRow from '../components/SongRow.svelte';
+  import Icon from '../components/Icon.svelte';
 
   export let artistId;
 
-  let artist = null;
-  let loading = true;
+  let artist = peekArtistDetails(artistId);
+  let loading = !artist;
   let heroTheme = DEFAULT_THEME;
   let scrolled = false;
+  let pageEl;
+  let _lastId = '';
 
-  onMount(async () => {
-    await loadArtist(artistId);
+  $: if (artistId && artistId !== _lastId) {
+    _lastId = artistId;
+    loadArtist(artistId);
+  }
+
+  onMount(() => {
+    if (pageEl) {
+      const saved = getViewScroll({ page: 'artist', id: artistId });
+      if (saved > 0) pageEl.scrollTop = saved;
+    }
   });
 
-  $: if (artistId) { loadArtist(artistId); }
   async function loadArtist(id) {
-    loading = true;
+    const pre = peekArtistDetails(id);
+    if (pre) {
+      artist = pre;
+      loading = false;
+    } else {
+      loading = true;
+      artist = null;
+    }
     heroTheme = DEFAULT_THEME;
-    artist = await getArtistDetails(id);
+    const fresh = await getArtistDetails(id);
+    if (fresh) artist = fresh;
     loading = false;
     if (artist?.coverUrl) {
       heroTheme = await extractCoverColor(artist.coverUrl);
@@ -32,18 +50,14 @@
 
   function playAll() {
     if (!artist?.songs?.length) return;
-    queue.set(artist.songs);
-    qIdx.set(0);
-    playSong(artist.songs[0]);
+    playPlaylist(artist.songs, 0);
     page.set('player');
   }
 
   function shuffleAll() {
     if (!artist?.songs?.length) return;
     const shuffled = [...artist.songs].sort(() => Math.random() - 0.5);
-    queue.set(shuffled);
-    qIdx.set(0);
-    playSong(shuffled[0]);
+    playPlaylist(shuffled, 0);
     page.set('player');
   }
 
@@ -56,7 +70,7 @@
   };
 </script>
 
-<div class="artist-page" on:scroll={e => (scrolled = e.currentTarget.scrollTop > 140)}>
+<div class="artist-page" bind:this={pageEl} on:scroll={e => { scrolled = e.currentTarget.scrollTop > 140; saveViewScroll({ page: 'artist', id: artistId }, e.currentTarget.scrollTop); }}>
   {#if loading}
     <div class="artist-loading">
       <span class="spinner" style="width:28px;height:28px"></span>
@@ -66,7 +80,7 @@
   {:else}
     {#if scrolled}
       <div style="position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:10px;padding:10px 16px;background:rgba(10,10,20,0.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(255,255,255,0.08)">
-        <button class="ibtn" on:click={navigateBack} aria-label="Back">←</button>
+        <button class="ibtn" on:click={navigateBack} aria-label="Back"><Icon name="arrowLeft" size={16} /></button>
         <div style="flex:1;min-width:0;font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{artist.name}</div>
         <button class="play-btn" style="padding:6px 14px;font-size:12px" on:click={playAll}>Play</button>
       </div>

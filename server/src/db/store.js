@@ -566,11 +566,30 @@ const stmtUpsertCollection = db.prepare(`
     last_synced_at = excluded.last_synced_at
 `);
 
-export function upsertCollection(coll, { moodTag = 'all', featured = false } = {}) {
+function cleanHtmlEntities(s) {
+  return String(s || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&#x27;|&apos;/g, "'")
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/<[^>]*>/g, '')
+    .trim();
+}
+
+export function upsertCollection(coll, { moodTag = 'all', featured = false, awaitSupabase = false } = {}) {
   if (!coll?.id || !coll?.title) return;
   const ts = nowMs();
   const songs = Array.isArray(coll.songs) ? coll.songs : [];
   if (songs.length > 0) upsertSongs(songs, moodTag !== 'all' ? moodTag : '');
+
+  const existing = db.prepare('SELECT songs_json, song_count FROM catalog_collections WHERE id = ?').get(String(coll.id));
+  const existingSongs = existing ? safeJsonParse(existing.songs_json, []) : [];
+  const finalSongs = songs.length > 0 ? songs : existingSongs;
+  const cleanTitle = cleanHtmlEntities(coll.title);
+  const cleanSubtitle = cleanHtmlEntities(coll.subtitle || '');
+  const cleanArtist = cleanHtmlEntities(coll.artist || '');
+  const finalCount = finalSongs.length > 0 ? finalSongs.length : Number(coll.songCount || existing?.song_count || 0);
 
   const rawType = coll.type === 'charts' ? 'charts' : (coll.collectionType || coll.type || 'playlists');
   const dbType = rawType === 'album' ? 'albums' : rawType === 'playlist' ? 'playlists' : rawType;
@@ -578,39 +597,41 @@ export function upsertCollection(coll, { moodTag = 'all', featured = false } = {
   stmtUpsertCollection.run(
     String(coll.id),
     String(dbType),
-    String(coll.title),
-    String(coll.subtitle || ''),
-    String(coll.artist || ''),
+    String(cleanTitle),
+    String(cleanSubtitle),
+    String(cleanArtist),
     String(coll.coverUrl || ''),
     String(coll.year || ''),
-    Number(coll.songCount || songs.length) || 0,
-    String(moodTag),
+    finalCount,
+    String(moodTag || 'all'),
     featured ? 1 : 0,
-    JSON.stringify(songs),
+    JSON.stringify(finalSongs),
     ts
   );
 
   if (sbAdmin) {
-    enqueueSupabaseCatalogWrite(async () => {
+    const writeFn = async () => {
       const { error } = await sbAdmin.from('catalog_collections').upsert(
         {
           id: String(coll.id),
           type: String(dbType),
-          title: String(coll.title),
-          subtitle: String(coll.subtitle || ''),
-          artist: String(coll.artist || ''),
+          title: String(cleanTitle),
+          subtitle: String(cleanSubtitle),
+          artist: String(cleanArtist),
           cover_url: String(coll.coverUrl || ''),
           year: String(coll.year || ''),
-          song_count: Number(coll.songCount || songs.length) || 0,
-          mood_tag: String(moodTag),
+          song_count: finalCount,
+          mood_tag: String(moodTag || 'all'),
           featured: !!featured,
-          songs_json: songs,
+          songs_json: finalSongs,
           last_synced_at: new Date(ts).toISOString(),
         },
         { onConflict: 'id' }
       );
       if (error) console.warn('[SyncyDB/collection]', error.message);
-    });
+    };
+    if (awaitSupabase) return writeFn();
+    enqueueSupabaseCatalogWrite(writeFn);
   }
 }
 
@@ -667,7 +688,7 @@ export function getCollectionById(id) {
   return normalizeCollectionRow(row, true);
 }
 
-export function listCollections({ type, mood = 'all', limit = 20 } = {}) {
+export function listCollections({ type, mood = 'all', limit = 20, minSongs = 1, includeSongs = false } = {}) {
   const clauses = [];
   const params = [];
   if (type) {
@@ -678,12 +699,31 @@ export function listCollections({ type, mood = 'all', limit = 20 } = {}) {
     clauses.push('mood_tag = ?');
     params.push(mood);
   }
+  if (minSongs > 0) {
+    clauses.push("songs_json != '[]'");
+  }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-  params.push(limit);
-  return db
+  const rows = db
     .prepare(`SELECT * FROM catalog_collections ${where} ORDER BY featured DESC, last_synced_at DESC LIMIT ?`)
-    .all(...params)
-    .map(r => normalizeCollectionRow(r, false));
+    .all(...params, Math.max(limit * 3, 60));
+
+  const out = [];
+  for (const r of rows) {
+    const songs = safeJsonParse(r.songs_json, []);
+    if (songs.length < minSongs) continue;
+    out.push(normalizeCollectionRow(r, includeSongs));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export async function deleteCollectionById(id) {
+  db.prepare('DELETE FROM catalog_collections WHERE id = ?').run(String(id));
+  if (sbAdmin) {
+    try {
+      await sbAdmin.from('catalog_collections').delete().eq('id', String(id));
+    } catch {}
+  }
 }
 
 export function searchCachedCollections(query, limit = 15) {
@@ -790,9 +830,9 @@ export async function hydrateFromSupabase() {
   let artistsCount = 0;
   try {
     const [sRes, cRes, aRes] = await Promise.all([
-      sbAdmin.from('catalog_songs').select('*').order('last_synced_at', { ascending: false }).limit(1000),
-      sbAdmin.from('catalog_collections').select('*').order('last_synced_at', { ascending: false }).limit(200),
-      sbAdmin.from('catalog_artists').select('*').order('last_synced_at', { ascending: false }).limit(100),
+      sbAdmin.from('catalog_songs').select('*').order('last_synced_at', { ascending: false }).limit(1500),
+      sbAdmin.from('catalog_collections').select('*').order('last_synced_at', { ascending: false }).limit(500),
+      sbAdmin.from('catalog_artists').select('*').order('last_synced_at', { ascending: false }).limit(120),
     ]);
 
     if (Array.isArray(sRes.data) && sRes.data.length > 0) {
@@ -1232,7 +1272,7 @@ export async function updateUserRecoveryPin(userId, pinHash) {
   }
 }
 
-export function recordPlayEvent(userId, evt) {
+export async function recordPlayEvent(userId, evt) {
   const ts = Number(evt.playedAt) || nowMs();
   const msPlayed = Math.max(0, Math.min(3600_000, Math.round(Number(evt.msPlayed) || 0)));
   const completed = evt.completed ? 1 : 0;
@@ -1251,9 +1291,8 @@ export function recordPlayEvent(userId, evt) {
   `).run(uid, songId, songTitle, artist, coverUrl, msPlayed, completed, source, ts);
 
   if (sbAdmin) {
-    sbAdmin
-      .from('play_events')
-      .insert({
+    try {
+      await sbAdmin.from('play_events').insert({
         user_id: uid,
         song_id: songId,
         song_title: songTitle,
@@ -1263,9 +1302,8 @@ export function recordPlayEvent(userId, evt) {
         completed: !!completed,
         source,
         played_at: new Date(ts).toISOString(),
-      })
-      .then(() => {})
-      .catch(() => {});
+      });
+    } catch {}
   }
 
   return { songId, msPlayed, completed: !!completed, playedAt: ts };
@@ -1283,7 +1321,7 @@ function computeAura(rows, uniqueArtists, peakHour) {
     return {
       title: 'First Spark',
       tagline: 'Your Obsidian soundprint is just taking shape.',
-      badge: '✦',
+      icon: 'sparkles',
     };
   }
   const lateNightCount = rows.filter(r => {
@@ -1296,27 +1334,27 @@ function computeAura(rows, uniqueArtists, peakHour) {
     return {
       title: 'Midnight Obsidian',
       tagline: 'You come alive after dark with late-night loops and deep cuts.',
-      badge: '☾',
+      icon: 'moon',
     };
   }
   if (replayRatio >= 2.2) {
     return {
       title: 'Loop Architect',
       tagline: 'When a chorus hits right, you lock it on repeat until it is yours.',
-      badge: '∞',
+      icon: 'infinity',
     };
   }
   if (uniqueArtists >= 12) {
     return {
       title: 'Amber Explorer',
       tagline: 'Wide taste across voices, moods, and eras with relentless curiosity.',
-      badge: '◈',
+      icon: 'flame',
     };
   }
   return {
     title: 'Crimson Loyalist',
     tagline: 'Fiercely devoted to your favorite voices and signature anthems.',
-    badge: '♛',
+    icon: 'crown',
   };
 }
 
@@ -1447,16 +1485,43 @@ export async function computeWrappedSummary(userId, period = 'all') {
 }
 
 export async function getAdminActivityOverview() {
+  const stats = await getCatalogStatsAsync();
   const localPlays = db.prepare('SELECT COUNT(*) AS c FROM play_events').get()?.c || 0;
   const localProfiles = db.prepare('SELECT COUNT(*) AS c FROM user_profiles').get()?.c || 0;
-  const localSongs = db.prepare('SELECT COUNT(*) AS c FROM catalog_songs').get()?.c || 0;
-  const recentPlays = db
-    .prepare('SELECT user_id, song_id, song_title, artist, ms_played, played_at FROM play_events ORDER BY played_at DESC LIMIT 30')
-    .all();
+  const allPlaylists = listCollections({ type: 'playlists', limit: 200, minSongs: 1 });
+  const richPlaylists = allPlaylists.filter(p => (p.songCount || 0) >= 20).length;
+
+  let activity = [];
+  let rooms = [];
+  let supaPlays = localPlays;
+
+  if (sbAdmin) {
+    try {
+      const [actRes, rmRes, peRes] = await Promise.all([
+        sbAdmin.from('user_activity').select('*').order('created_at', { ascending: false }).limit(200),
+        sbAdmin.from('rooms').select('id, name, host_id, status, created_at, passcode').order('created_at', { ascending: false }).limit(60),
+        sbAdmin.from('play_events').select('*', { count: 'exact', head: true }),
+      ]);
+      activity = actRes.data || [];
+      rooms = (rmRes.data || []).map(r => ({
+        id: r.id,
+        name: r.name,
+        host_id: r.host_id,
+        status: r.status,
+        created_at: r.created_at,
+        has_passcode: !!r.passcode,
+      }));
+      if (typeof peRes.count === 'number') supaPlays = Math.max(localPlays, peRes.count);
+    } catch {}
+  }
+
   return {
-    catalogSongs: localSongs,
+    catalog: { ...stats, totalPlaylists: allPlaylists.length, richPlaylists },
+    catalogSongs: stats.songs,
     localProfiles,
-    totalPlayEvents: localPlays,
-    recentPlays,
+    totalPlayEvents: supaPlays,
+    activity,
+    rooms,
+    playlists: allPlaylists,
   };
 }

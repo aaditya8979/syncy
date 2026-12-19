@@ -12,6 +12,7 @@
   import SongRow from '../components/SongRow.svelte';
   import Lyrics from '../components/Lyrics.svelte';
   import ConnectModal from '../components/ConnectModal.svelte';
+  import Icon from '../components/Icon.svelte';
 
   $: isLiked = $currentSong ? $liked.some(s => s.id === $currentSong.id) : false;
   const fmt = s => s > 0 ? `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}` : '0:00';
@@ -29,7 +30,7 @@
     { id: 15, label: '15m' },
     { id: 30, label: '30m' },
     { id: 60, label: '60m' },
-    { id: 'end', label: 'End of track' },
+    { id: 'track', label: 'End of track' },
   ];
   const SPEED_OPTS = [0.8, 1.0, 1.2, 1.5];
 
@@ -184,8 +185,11 @@
           <span class="src-pill {$currentSong.source}" style="margin-top:8px;display:inline-flex">{$currentSong.source}</span>
         {/if}
         {#if $activeTargetDevice}
-          <div style="margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px">
-            <span class="chip on" style="font-size:11px;padding:3px 10px">📡 Playing on {$activeTargetDevice.name}</span>
+          <div style="margin-top:8px;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap">
+            <span class="chip on" style="font-size:11px;padding:3px 10px">
+              <Icon name="cast" size={12} />
+              <span>Playing on {$activeTargetDevice.name}</span>
+            </span>
             <button class="chip" style="font-size:11px;padding:3px 10px" on:click={() => selectConnectTarget(connectDeviceId)}>Switch Here</button>
           </div>
         {/if}
@@ -199,11 +203,15 @@
           </svg>
         </button>
         <button class="chip" style="padding:5px 10px;font-size:11px;display:inline-flex;align-items:center;gap:5px"
-          class:on={$eqEnabled || $sleepMode !== 'off' || $playbackRate !== 1}
+          class:on={$eqEnabled || ($sleepMode && $sleepMode !== 'off') || $playbackRate !== 1}
           on:click={() => (showDspSheet = true)} title="EQ, Crossfade & Sleep Timer">
           <span>EQ{$eqEnabled ? ` · ${$eqPreset}` : ''}</span>
-          {#if $sleepMode !== 'off'}
-            <span style="color:var(--a3)">· ⏱{$sleepMode === 'end' ? 'End' : `${Math.ceil(($sleepRemainingSec || 0) / 60)}m`}</span>
+          {#if $sleepMode && $sleepMode !== 'off'}
+            <span style="display:inline-flex;align-items:center;gap:3px;color:var(--a6)">
+              <span>·</span>
+              <Icon name="clock" size={11} />
+              <span>{$sleepMode === 'track' ? 'End' : `${Math.max(1, Math.ceil(($sleepRemainingSec || 0) / 60))}m`}</span>
+            </span>
           {/if}
         </button>
         <button class="ibtn" style="width:36px;height:36px;position:relative" title="Syncy Connect Devices"
@@ -309,7 +317,9 @@
             <polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/>
           </svg>
           {#if $shuffleMode === 'smart'}
-            <span style="position:absolute;top:-2px;right:-2px;background:var(--a4);border-radius:50%;width:12px;height:12px;font-size:8px;display:flex;align-items:center;justify-content:center;color:#000;font-weight:900">✦</span>
+            <span style="position:absolute;top:-2px;right:-2px;background:var(--a5);border-radius:50%;width:13px;height:13px;display:flex;align-items:center;justify-content:center;color:#05050d">
+              <Icon name="sparkles" size={8} />
+            </span>
           {/if}
         </button>
         <button class="ctrl-btn" style="padding:9px" on:click={skipPrev} disabled={!$currentSong}>
@@ -392,10 +402,14 @@
               </div>
               <div style="display:flex;flex-direction:column;gap:2px;padding-right:6px">
                 {#if i > 0}
-                  <button class="ibtn" style="width:22px;height:20px;font-size:10px" title="Move Up" on:click={() => reorderQueue(i, i - 1)}>↑</button>
+                  <button class="ibtn" style="width:24px;height:22px;min-width:24px;min-height:22px" title="Move Up" on:click={() => reorderQueue(i, i - 1)}>
+                    <Icon name="arrowUp" size={11} />
+                  </button>
                 {/if}
                 {#if i < $queue.length - 1}
-                  <button class="ibtn" style="width:22px;height:20px;font-size:10px" title="Move Down" on:click={() => reorderQueue(i, i + 1)}>↓</button>
+                  <button class="ibtn" style="width:24px;height:22px;min-width:24px;min-height:22px;transform:rotate(180deg)" title="Move Down" on:click={() => reorderQueue(i, i + 1)}>
+                    <Icon name="arrowUp" size={11} />
+                  </button>
                 {/if}
               </div>
             </div>
@@ -403,7 +417,8 @@
           {#if $currentSong}
             <div style="padding:12px 14px">
               <button class="chip" style="width:100%;padding:9px;font-size:12px" on:click={() => startRadio($currentSong)}>
-                ✦ Replenish with Song Radio
+                <Icon name="sparkles" size={13} />
+                <span>Replenish with Song Radio</span>
               </button>
             </div>
           {/if}
@@ -418,7 +433,9 @@
     <div class="sheet-panel" role="dialog" aria-modal="true" aria-label="Audio DSP and Sleep Timer">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
         <div style="font-family:var(--fd);font-size:16px;font-weight:800;color:var(--t1)">Audio DSP & Sleep Timer</div>
-        <button class="ibtn" on:click={() => (showDspSheet = false)}>✕</button>
+        <button class="ibtn" on:click={() => (showDspSheet = false)} aria-label="Close">
+          <Icon name="close" size={16} />
+        </button>
       </div>
 
       <div style="margin-bottom:14px">
@@ -438,7 +455,7 @@
       <div style="margin-bottom:14px">
         <div style="display:flex;justify-content:space-between;font-size:12.5px;color:var(--t2);margin-bottom:6px">
           <span>Crossfade Duration</span>
-          <span style="font-family:var(--fm);color:var(--a3)">{$crossfadeSec}s</span>
+          <span style="font-family:var(--fm);color:var(--a6)">{$crossfadeSec}s</span>
         </div>
         <input type="range" min="0" max="12" step="1" bind:value={$crossfadeSec} style="--pct:{($crossfadeSec/12)*100}%" />
       </div>
@@ -455,11 +472,11 @@
 
       <div>
         <div style="font-size:12.5px;font-weight:700;color:var(--t2);margin-bottom:8px">
-          Sleep Timer {#if $sleepMode !== 'off' && $sleepRemainingSec}· {Math.ceil($sleepRemainingSec / 60)}m left{/if}
+          Sleep Timer {#if $sleepMode && $sleepMode !== 'off' && $sleepRemainingSec}· {Math.ceil($sleepRemainingSec / 60)}m left{/if}
         </div>
         <div style="display:flex;flex-wrap:wrap;gap:6px">
           {#each SLEEP_OPTS as opt}
-            <button class="chip" class:on={$sleepMode === opt.id} style="font-size:11.5px;padding:6px 10px"
+            <button class="chip" class:on={($sleepMode || 'off') === opt.id} style="font-size:11.5px;padding:6px 10px"
               on:click={() => { setSleepTimer(opt.id); showToast(opt.id === 'off' ? 'Sleep timer cancelled' : `Sleep timer: ${opt.label}`); }}>
               {opt.label}
             </button>

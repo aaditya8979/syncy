@@ -66,7 +66,7 @@ export const eqGains      = writable(Array.isArray(prefs.eqGains) && prefs.eqGai
 export const playbackRate = writable(1);
 export const audioEnergy  = writable(0); // 0..1 bass/mid FFT energy for WaveCanvas
 
-export const sleepMode         = writable(null); // null | 'track' | number (epoch ms)
+export const sleepMode         = writable('off'); // 'off' | 'track' | number (epoch ms)
 export const sleepRemainingSec = writable(0);
 
 export const currentSong = derived([queue, qIdx], ([$q, $i]) => $q[$i] ?? null);
@@ -182,9 +182,36 @@ let _isCrossfading = false;
 let _crossfadeStartedForSongId = null;
 let _playedCountForTrack = 0;
 let _lastSongIdForTelemetry = null;
+let _telemetrySongRef = null;
 let _telemetryReportedForSong = false;
 let _sleepInterval = null;
 let _smartShuffleCounter = 0;
+
+function _emitTelemetry(song, msPlayed, completed) {
+  if (!_telemetryHook || !song?.id) return;
+  try {
+    _telemetryHook({
+      songId: String(song.id),
+      title: String(song.title || 'Unknown'),
+      artist: String(song.artist || 'Unknown Artist'),
+      coverUrl: String(song.coverUrl || song.art || ''),
+      msPlayed: Math.max(1000, Math.round(Number(msPlayed) || 0)),
+      completed: !!completed,
+      source: String(song.source || 'jiosaavn'),
+      playedAt: Date.now(),
+    });
+  } catch {}
+}
+
+function _flushPendingTelemetry() {
+  if (_telemetrySongRef?.id && !_telemetryReportedForSong && _decks?.[_activeIdx]?.el) {
+    const secs = _decks[_activeIdx].el.currentTime || 0;
+    if (secs >= 5) {
+      _telemetryReportedForSong = true;
+      _emitTelemetry(_telemetrySongRef, secs * 1000, false);
+    }
+  }
+}
 
 function _ensureAudioContext() {
   if (typeof window === 'undefined' || _ctx) return;
@@ -324,13 +351,25 @@ function _makeDeck(idx) {
   });
   el.addEventListener('ended', () => {
     if (_activeIdx !== idx) return;
+    if (curSongCheck()) {
+      const cur = get(currentSong);
+      if (cur?.id && !_telemetryReportedForSong) {
+        _telemetryReportedForSong = true;
+        _emitTelemetry(cur, (el.duration || el.currentTime || 30) * 1000, true);
+      }
+    }
     if (get(sleepMode) === 'track') {
-      sleepMode.set(null);
+      sleepMode.set('off');
       playing.set(false);
       return;
     }
     _advanceToNext(true);
   });
+
+  function curSongCheck() {
+    const c = get(currentSong);
+    return !!(c?.id && c.id === _lastSongIdForTelemetry);
+  }
 
   return { el, srcNode: null, gainNode: null };
 }
@@ -435,11 +474,11 @@ function _handleProgressTick(el) {
   const remaining = d - el.currentTime;
   const cur = get(currentSong);
 
-  // Trigger telemetry once user listens >= 30s (or >= 50% of short track)
+  // Trigger telemetry once user listens >= 8s (or >= 40% of short track)
   if (cur?.id && cur.id === _lastSongIdForTelemetry && !_telemetryReportedForSong) {
-    if (el.currentTime >= Math.min(30, d * 0.55)) {
+    if (el.currentTime >= Math.min(8, d * 0.4)) {
       _telemetryReportedForSong = true;
-      if (_telemetryHook) _telemetryHook(cur, Math.round(el.currentTime), true);
+      _emitTelemetry(cur, Math.max(Math.round(d * 1000) * 0.5, Math.round(el.currentTime * 1000)), el.currentTime >= d * 0.8);
     }
   }
 
@@ -505,6 +544,7 @@ async function _executeCrossfade(nextIdx, nextSong, durationSec) {
   pos.set(0);
   dur.set(isFinite(inDeck.el.duration) ? inDeck.el.duration : 0);
   _lastSongIdForTelemetry = nextSong.id;
+  _telemetrySongRef = nextSong;
   _telemetryReportedForSong = false;
   _updateMediaMetadata(nextSong);
   recordRecentPlay(nextSong);
@@ -611,11 +651,13 @@ export async function playSong(song) {
   const active = _decks[_activeIdx];
   if (active.gainNode && _ctx) active.gainNode.gain.setValueAtTime(1, _ctx.currentTime);
 
+  _flushPendingTelemetry();
   _isCrossfading = false;
   _crossfadeStartedForSongId = null;
   _preloadedIndex = -1;
   _preloadedUrl = '';
   _lastSongIdForTelemetry = song.id;
+  _telemetrySongRef = song;
   _telemetryReportedForSong = false;
 
   buffering.set(true);
@@ -741,6 +783,12 @@ export function skipPrev() {
 
 export function playNow(song) {
   if (!song) return;
+  if (_dispatchRemote('play_now', { song })) {
+    applyRemoteMirrorState({ song, playingState: true, curPos: 0, durationVal: song.duration || 0 });
+    _updateMediaMetadata(song);
+    recordRecentPlay(song);
+    return;
+  }
   const q = get(queue);
   const idx = q.findIndex(s => String(s.id) === String(song.id));
   if (idx >= 0) {
@@ -754,6 +802,27 @@ export function playNow(song) {
     return nq;
   });
   playSong(song);
+}
+
+export function playPlaylist(tracks = [], startIdx = 0) {
+  if (!Array.isArray(tracks) || tracks.length === 0) return;
+  const safeIdx = Math.max(0, Math.min(startIdx, tracks.length - 1));
+  if (_dispatchRemote('play_queue', { queueList: tracks.slice(0, 80), idx: safeIdx })) {
+    applyRemoteMirrorState({
+      song: tracks[safeIdx],
+      queueList: tracks.slice(0, 80),
+      idx: safeIdx,
+      playingState: true,
+      curPos: 0,
+      durationVal: tracks[safeIdx]?.duration || 0,
+    });
+    _updateMediaMetadata(tracks[safeIdx]);
+    recordRecentPlay(tracks[safeIdx]);
+    return;
+  }
+  queue.set(tracks);
+  qIdx.set(safeIdx);
+  playSong(tracks[safeIdx]);
 }
 
 export function playNext(song) {
@@ -843,6 +912,17 @@ export async function startRadio(seedSong) {
   if (!seedSong) return false;
   const radio = await getSongRadio(seedSong, 20);
   const tracks = [seedSong, ...radio.filter(s => String(s.id) !== String(seedSong.id))];
+  if (_dispatchRemote('play_queue', { queueList: tracks.slice(0, 60), idx: 0 })) {
+    applyRemoteMirrorState({
+      song: tracks[0],
+      queueList: tracks.slice(0, 60),
+      idx: 0,
+      playingState: true,
+      curPos: 0,
+      durationVal: tracks[0]?.duration || 0,
+    });
+    return true;
+  }
   queue.set(tracks);
   qIdx.set(0);
   await playSong(tracks[0]);
@@ -881,12 +961,12 @@ export function setSleepTimer(option) {
     clearInterval(_sleepInterval);
     _sleepInterval = null;
   }
-  if (!option) {
-    sleepMode.set(null);
+  if (!option || option === 'off') {
+    sleepMode.set('off');
     sleepRemainingSec.set(0);
     return;
   }
-  if (option === 'track') {
+  if (option === 'track' || option === 'end') {
     sleepMode.set('track');
     sleepRemainingSec.set(0);
     return;
@@ -900,7 +980,7 @@ export function setSleepTimer(option) {
     if (left <= 0) {
       clearInterval(_sleepInterval);
       _sleepInterval = null;
-      sleepMode.set(null);
+      sleepMode.set('off');
       const a = getAudio();
       if (a && !a.paused) a.pause();
     }
