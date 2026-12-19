@@ -3,8 +3,8 @@
   import { backOut, cubicOut } from 'svelte/easing';
   import {
     playlists, liked, downloads, toggleLike, createPlaylist,
-    deletePlaylist, addSongToPlaylist, removeSongFromPlaylist,
-    downloadTrack, removeDownload, playDownload, showToast
+    deletePlaylist, renamePlaylist, togglePinPlaylist, addSongToPlaylist, removeSongFromPlaylist,
+    downloadTrack, removeDownload, playDownload, showToast, currentView, navigateTo
   } from '$lib/stores/app.js';
   import { playNow, addToQueue } from '$lib/stores/player.js';
   import SongRow from '../components/SongRow.svelte';
@@ -12,7 +12,30 @@
   let tab = 'playlists';
   let newName = '', showCreate = false;
   let openPLId = null;
+  let filterQuery = '';
+  let sortBy = 'custom'; // 'custom' | 'title' | 'artist'
+  let editingName = false;
+  let renameVal = '';
+
+  $: if ($currentView.page === 'library' && $currentView.type === 'playlist' && $currentView.id) {
+    openPLId = $currentView.id;
+  }
+
   $: openPL = $playlists.find(p => p.id === openPLId);
+
+  function sortAndFilter(list) {
+    if (!Array.isArray(list)) return [];
+    const q = filterQuery.trim().toLowerCase();
+    let res = q
+      ? list.filter(s => (s.title || '').toLowerCase().includes(q) || (s.artist || '').toLowerCase().includes(q))
+      : [...list];
+    if (sortBy === 'title') res.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
+    else if (sortBy === 'artist') res.sort((a, b) => (a.artist || '').localeCompare(b.artist || ''));
+    return res;
+  }
+
+  $: filteredPLSongs = openPL ? sortAndFilter(openPL.songs) : [];
+  $: filteredLiked = sortAndFilter($liked);
 
   function doCreate() {
     if (!newName.trim()) return;
@@ -35,25 +58,62 @@
 {#if openPL}
   <div style="height:100%;display:flex;flex-direction:column;overflow:hidden" in:fly={{ x:28, duration:280 }}>
     <header class="hdr">
-      <button class="ctrl-btn" on:click={() => openPLId=null}>
+      <button class="ctrl-btn" on:click={() => { openPLId=null; editingName=false; filterQuery=''; }}>
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
       </button>
       <div style="flex:1;min-width:0">
-        <div style="font-family:var(--fn);font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{openPL.name}</div>
-        <div style="font-size:11px;color:var(--t3)">{openPL.songs.length} songs</div>
+        {#if editingName}
+          <input class="inp" bind:value={renameVal} style="padding:5px 9px;font-size:13px"
+            on:keydown={e => {
+              if (e.key === 'Enter' && renameVal.trim()) {
+                renamePlaylist(openPL.id, renameVal.trim());
+                editingName = false;
+                showToast('Playlist renamed');
+              } else if (e.key === 'Escape') {
+                editingName = false;
+              }
+            }} />
+        {:else}
+          <div style="font-family:var(--fn);font-size:15px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{openPL.name}</div>
+          <div style="font-size:11px;color:var(--t3)">{openPL.songs.length} songs</div>
+        {/if}
       </div>
+      {#if editingName}
+        <button class="btn-primary" style="padding:6px 12px;font-size:12px" on:click={() => {
+          if (renameVal.trim()) {
+            renamePlaylist(openPL.id, renameVal.trim());
+            showToast('Playlist renamed');
+          }
+          editingName = false;
+        }}>Save</button>
+      {:else}
+        <button class="ibtn" title="Rename playlist" on:click={() => { renameVal = openPL.name; editingName = true; }}>✎</button>
+        <button class="ibtn" title={openPL.pinned ? 'Unpin' : 'Pin to top'} on:click={() => togglePinPlaylist(openPL.id)}>
+          {openPL.pinned ? '📌' : '📍'}
+        </button>
+      {/if}
       {#if openPL.songs.length > 0}
-        <button class="btn-primary" style="padding:8px 16px;font-size:12px" on:click={() => playAll(openPL)}>
+        <button class="btn-primary" style="padding:8px 14px;font-size:12px" on:click={() => playAll(openPL)}>
           <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
           Play all
         </button>
       {/if}
     </header>
+    <div style="display:flex;gap:8px;padding:8px 12px 4px;flex-shrink:0">
+      <input class="inp" bind:value={filterQuery} placeholder="Find in playlist…" style="flex:1;padding:7px 10px;font-size:12.5px" />
+      <select class="inp" bind:value={sortBy} style="width:auto;padding:7px 10px;font-size:12px">
+        <option value="custom">Custom</option>
+        <option value="title">Title</option>
+        <option value="artist">Artist</option>
+      </select>
+    </div>
     <div style="flex:1;overflow-y:auto;padding:6px 8px">
       {#if openPL.songs.length === 0}
         <div style="padding:40px;text-align:center;color:var(--t3);font-size:13px">Add songs using the + button on any song.</div>
+      {:else if filteredPLSongs.length === 0}
+        <div style="padding:36px;text-align:center;color:var(--t3);font-size:13px">No matching songs in playlist</div>
       {:else}
-        {#each openPL.songs as song, i (song.id)}
+        {#each filteredPLSongs as song, i (song.id)}
           <div in:fly={{ y: 10, duration: 250, easing: cubicOut, delay: i < 20 ? i*15 : 0 }}>
             <SongRow {song} index={i+1} context="queue"
               on:play={e => playNow(e.detail)}
@@ -73,6 +133,10 @@
     <header class="hdr">
       <div class="wordmark" style="font-size:15px">Library</div>
       <div class="hdr-sep"></div>
+      <button class="chip" style="font-size:11px;padding:4px 10px" on:click={() => navigateTo('wrapped')}>✦ Wrapped</button>
+      <button class="ibtn" title="Audio & Profile Settings" on:click={() => navigateTo('settings')} style="margin-left:4px">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+      </button>
     </header>
 
     <div style="padding:10px 14px;flex-shrink:0">
@@ -120,11 +184,14 @@
                   {/if}
                 </div>
                 <div style="flex:1;min-width:0;text-align:left">
-                  <div style="font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{pl.name}</div>
+                  <div style="font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{pl.pinned ? '📌 ' : ''}{pl.name}</div>
                   <div style="font-size:11.5px;color:var(--t3);margin-top:2px">{pl.songs.length} songs</div>
                 </div>
               </button>
               <div style="display:flex;gap:2px;flex-shrink:0">
+                <button class="ibtn" title={pl.pinned ? 'Unpin' : 'Pin'} on:click={() => togglePinPlaylist(pl.id)} style="font-size:11px">
+                  {pl.pinned ? '📌' : '📍'}
+                </button>
                 <button class="ibtn" title="Play all" on:click={() => playAll(pl)}>
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
                 </button>
@@ -142,7 +209,15 @@
         {#if $liked.length === 0}
           <div style="padding:40px;text-align:center;color:var(--t3);font-size:13px">No liked songs yet.</div>
         {:else}
-          {#each $liked as song, i (song.id)}
+          <div style="display:flex;gap:8px;padding:2px 4px 8px">
+            <input class="inp" bind:value={filterQuery} placeholder="Find in liked songs…" style="flex:1;padding:7px 10px;font-size:12.5px" />
+            <select class="inp" bind:value={sortBy} style="width:auto;padding:7px 10px;font-size:12px">
+              <option value="custom">Recent</option>
+              <option value="title">Title</option>
+              <option value="artist">Artist</option>
+            </select>
+          </div>
+          {#each filteredLiked as song, i (song.id)}
             <div in:fly={{ y:8, duration:200, easing: cubicOut, delay: i < 20 ? i*15 : 0 }}>
               <SongRow {song} index={i+1}
               on:play={e => playNow(e.detail)}
