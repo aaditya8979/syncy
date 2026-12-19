@@ -403,9 +403,14 @@ async function _resolveSongSrc(song) {
     else if (conn?.effectiveType === '3g') tier = 'balanced';
     else tier = 'high';
   }
-  if (tier === 'low' && urls.low) return urls.low;
-  if (tier === 'balanced' && (urls.medium || urls.low)) return urls.medium || urls.low;
-  return urls.high || song.url || song.proxyUrl || '';
+  let chosen = '';
+  if (tier === 'low' && urls.low) chosen = urls.low;
+  else if (tier === 'balanced' && (urls.medium || urls.low)) chosen = urls.medium || urls.low;
+  else chosen = urls.high || song.url || song.proxyUrl || '';
+
+  // Route CORS-restricted Jamendo CDN URLs cleanly through Syncy proxy stream endpoint
+  if (chosen.includes('jamendo.com') && song.proxyUrl) return song.proxyUrl;
+  return chosen;
 }
 
 function _peekNextIndex() {
@@ -786,6 +791,7 @@ export function reorderQueue(fromIdx, toIdx) {
     const nextIdx = q.findIndex(s => String(s.id) === String(curSong.id));
     if (nextIdx >= 0) qIdx.set(nextIdx);
   }
+  _dispatchRemote('reorder_queue', { fromIdx, toIdx });
 }
 
 export function removeFromQueue(i) {
@@ -793,9 +799,18 @@ export function removeFromQueue(i) {
   queue.update(q => q.filter((_, j) => j !== i));
   if (i < cur) qIdx.update(j => j - 1);
   else if (i === cur) qIdx.update(j => Math.min(j, Math.max(0, get(queue).length - 1)));
+  _dispatchRemote('remove_queue', { removeIdx: i });
 }
 
 export function clearQueue() {
+  if (_dispatchRemote('clear_queue')) {
+    queue.set([]);
+    qIdx.set(0);
+    playing.set(false);
+    pos.set(0);
+    dur.set(0);
+    return;
+  }
   if (_decks) {
     for (const d of _decks) {
       d.el.pause();
@@ -808,6 +823,20 @@ export function clearQueue() {
   pos.set(0);
   dur.set(0);
   _stopRAF();
+}
+
+export function setPlayerVolume(v) {
+  const clamped = Math.max(0, Math.min(1, Number(v) || 0));
+  vol.set(clamped);
+  _dispatchRemote('set_vol', { volVal: clamped });
+}
+
+export function togglePlayerMute() {
+  muted.update(m => {
+    const nxt = !m;
+    _dispatchRemote('set_muted', { muteVal: nxt });
+    return nxt;
+  });
 }
 
 export async function startRadio(seedSong) {
