@@ -14,12 +14,18 @@
     applyEqPreset,
     crossfadeSec,
   } from '../lib/stores/player.js';
-  import { connectDevices, connectDeviceId } from '../lib/services/connect.js';
+  import {
+    connectDevices,
+    connectDeviceId,
+    connectConnected,
+    activeTargetDevice,
+    selectConnectTarget,
+  } from '../lib/services/connect.js';
   import Lyrics from './Lyrics.svelte';
 
   const dispatch = createEventDispatcher();
   let tab = 'queue'; // 'queue' | 'lyrics' | 'dsp'
-  $: peerCount = Math.max(0, $connectDevices.length - 1);
+  $: peerCount = $connectDevices.filter(d => d.deviceId !== connectDeviceId).length;
 </script>
 
 <aside class="desktop-context" aria-label="Context Panel">
@@ -133,6 +139,25 @@
         </button>
       </div>
     {/if}
+  </div>
+
+  <div style="padding:10px 12px;border-top:1px solid rgba(255,255,255,0.06);background:rgba(6,6,14,0.85)">
+    {#if $activeTargetDevice}
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+        <span style="font-size:11px;font-weight:700;color:var(--a3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+          📡 Controlling {$activeTargetDevice.name}
+        </span>
+        <button class="chip on" style="font-size:10px;padding:2px 8px" on:click={() => selectConnectTarget(connectDeviceId)}>Switch Here</button>
+      </div>
+    {/if}
+    <button
+      class="chip"
+      style="width:100%;padding:8px 10px;font-size:11.5px;display:flex;align-items:center;justify-content:space-between"
+      on:click={() => dispatch('openConnect')}
+    >
+      <span>{$connectConnected ? '🟢' : '🟡'} Companion Mode</span>
+      <span style="font-family:var(--fm);font-size:10.5px;color:var(--a3)">{peerCount} device{peerCount === 1 ? '' : 's'}</span>
+    </button>
   </div>
 </aside>
 
